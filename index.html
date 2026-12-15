@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Capitão da Frota</title>
+  <meta name="theme-color" content="#0C1012">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="icon-192.png">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Cap. da Frota">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=Rajdhani:wght@500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+  <!-- LOGIN -->
+  <div id="login" class="login-wrap hide">
+    <form id="login-form" class="login-card">
+      <div class="lamp-strip"><span></span><span></span><span></span><span></span></div>
+      <div class="brand-title">CAPITÃO DA FROTA</div>
+      <div id="login-sub" class="brand-sub">Painel de comando dos checklists</div>
+      <div class="field" id="f-email">
+        <label for="email">Email</label>
+        <input id="email" type="email" autocomplete="username">
+      </div>
+      <div class="field" id="f-senha">
+        <label for="senha">Senha</label>
+        <input id="senha" type="password" autocomplete="current-password">
+      </div>
+      <div class="field hide" id="f-nova">
+        <label for="nova">Nova senha</label>
+        <input id="nova" type="password" autocomplete="new-password">
+      </div>
+      <button id="login-btn" type="submit" class="btn btn-primary">Entrar</button>
+      <button type="button" id="btn-forgot" class="btn btn-ghost" style="width:100%;margin-top:10px">Esqueci minha senha</button>
+      <button type="button" id="btn-voltar" class="btn btn-ghost hide" style="width:100%;margin-top:10px">Voltar ao login</button>
+      <div id="login-msg" class="msg"></div>
+    </form>
+  </div>
+
+  <!-- APP -->
+  <div id="app" class="hide">
+    <div class="topbar">
+      <div class="mark"><b>▞</b> CAPITÃO DA FROTA</div>
+      <div id="top-client" class="client"></div>
+      <div class="spacer"></div>
+      <div id="top-who" class="who"></div>
+      <button id="btn-config" class="btn btn-ghost" style="padding:8px 12px" title="Configurações">⚙<span class="btn-label"> Configurações</span></button>
+      <button id="btn-sair" class="btn btn-ghost" style="padding:8px 12px">Sair</button>
+    </div>
+    <div class="container">
+      <div id="view"></div>
+    </div>
+  </div>
+
+  <!-- JANELA DE CONFIRMAÇÃO (do próprio sistema) -->
+  <div id="modal" class="modal-wrap hide">
+    <div class="modal-card">
+      <div id="modal-title" class="modal-title"></div>
+      <div id="modal-text" class="modal-text"></div>
+      <div class="modal-acts">
+        <button id="modal-cancel" class="btn btn-ghost">Cancelar</button>
+        <button id="modal-ok" class="btn btn-primary">Confirmar</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="config.js"></script>
+  <script src="app.js"></script>
+  <script>
+    if ('serviceWorker' in navigator) {
+      window.addEventListener('load', function () {
+        navigator.serviceWorker.register('service-worker.js').catch(function () { });
+      });
+    }
+  </script>
+</body>
+</html>
