@@ -162,7 +162,7 @@
         sb.from('fazendas').select('id,nome').order('nome'),
         sb.from('tratores').select('id,fazenda_id,numero,modelo,implemento_tipo,roda_2_turnos,roda_2_turnos_vigencia'),
         sb.from('pendencias')
-          .select('id,fazenda_id,trator_id,item_id,implemento_id,vezes,gravidade_base,prazo,aberta_em,observacao,status,' +
+          .select('id,fazenda_id,trator_id,item_id,implemento_id,vezes,tipo,gravidade_base,prazo,aberta_em,observacao,status,' +
             'itens(descricao,codigo,categoria,numero_ficha),tratores(numero,implemento_tipo)')
           .eq('status', 'aberta'),
         sb.from('itens')
@@ -246,11 +246,12 @@
   /* ---------- Cálculo de urgência ---------- */
   function resumoFazenda(fid) {
     var ps = state.pendencias.filter(function (p) { return p.fazenda_id === fid; });
-    var g = 0, m = 0, l = 0, atras = 0, graveAtras = 0, pior = null;
+    var g = 0, m = 0, l = 0, atras = 0, graveAtras = 0, duv = 0, pior = null;
     ps.forEach(function (p) {
       if (p.gravidade_base === 'grave') g++;
       else if (p.gravidade_base === 'medio') m++;
       else l++;
+      if (p.tipo === 'duvida') duv++;
       var d = diasRestantes(p.prazo);
       if (d !== null) {
         if (d < 0) { atras++; if (p.gravidade_base === 'grave') graveAtras++; }
@@ -262,7 +263,7 @@
     else if (graveAtras > 0) { estado = 'critico'; label = 'Crítico'; }
     else if (g > 0 || atras > 0) { estado = 'atencao'; label = 'Atenção'; }
     else { estado = 'emdia'; label = 'Em dia'; }
-    return { total: ps.length, g: g, m: m, l: l, atras: atras, graveAtras: graveAtras, pior: pior, estado: estado, label: label };
+    return { total: ps.length, g: g, m: m, l: l, atras: atras, graveAtras: graveAtras, duvidas: duv, pior: pior, estado: estado, label: label };
   }
 
   function pesoEstado(e) { return { critico: 0, atencao: 1, emdia: 2, ok: 3 }[e]; }
@@ -292,6 +293,7 @@
     var totalAbertas = state.pendencias.length;
     var totalGraves = state.pendencias.filter(function (p) { return p.gravidade_base === 'grave'; }).length;
     var totalAtras = state.pendencias.filter(function (p) { var d = diasRestantes(p.prazo); return d !== null && d < 0; }).length;
+    var totalDuvidas = state.pendencias.filter(function (p) { return p.tipo === 'duvida'; }).length;
 
     var resumos = state.fazendas.map(function (f) {
       var r = resumoFazenda(f.id); r.id = f.id; r.nome = f.nome; return r;
@@ -309,6 +311,7 @@
       kpi('Pendências abertas', totalAbertas, '', '') +
       kpi('Graves', totalGraves, 'grave', 'prazo de 2 dias') +
       kpi('Atrasadas', totalAtras, 'atraso', 'passaram do prazo') +
+      kpi('Dúvidas a confirmar', totalDuvidas, 'duvida', 'conferir na ficha') +
       kpi('Fazendas críticas', fazCriticas, '', 'de ' + state.fazendas.length + ' fazendas') +
       '</div>';
 
@@ -335,7 +338,8 @@
       '<div class="edge"></div>' +
       '<div class="card-head">' +
         '<div><div class="card-name">' + escapeHtml(r.nome) + '</div>' +
-          '<div class="card-meta">' + r.total + (r.total === 1 ? ' pendência aberta' : ' pendências abertas') + '</div></div>' +
+          '<div class="card-meta">' + r.total + (r.total === 1 ? ' pendência aberta' : ' pendências abertas') +
+            (r.duvidas ? ' · <span class="meta-duv">' + r.duvidas + (r.duvidas === 1 ? ' dúvida' : ' dúvidas') + '</span>' : '') + '</div></div>' +
         pill(r.estado, r.label) +
       '</div>' +
       '<div class="sev-row">' +
@@ -374,6 +378,9 @@
     html += '<div class="trator-head">' +
       '<div class="info"><div class="mdl" style="font-size:22px;font-family:Rajdhani,sans-serif;font-weight:700;letter-spacing:.5px">' + escapeHtml(f.nome) + '</div></div>' +
       pill(r.estado, r.label) + '</div>';
+    if (r.duvidas) {
+      html += '<div class="duv-note">⚠️ <b>' + r.duvidas + (r.duvidas === 1 ? ' dúvida' : ' dúvidas') + '</b> para confirmar (um “X” sem observação que pode ser “não feito”). Confira na ficha e troque para defeito ou não feito.</div>';
+    }
     html += '<div class="section-title">Tratores (' + trats.length + ')</div>';
     if (!trats.length) {
       html += '<div class="empty"><div class="big">Nenhum trator nesta fazenda.</div></div>';
@@ -492,10 +499,15 @@
   function pendRow(p) {
     var c = gravClass(p.gravidade_base);
     var it = p.itens || {};
+    var geral = ehGeral(it);
+    var titulo = geral ? (p.observacao || 'Problema geral') : (it.descricao || '(item)');
+    var obsLinha = (!geral && p.observacao) ? '<div class="pend-obs">“' + escapeHtml(p.observacao) + '”</div>' : '';
+    var sub = (geral ? 'Geral' : 'Item ' + escapeHtml(it.codigo || '')) + ' · aberta em ' + formatBr(p.aberta_em);
     return '<div class="pend ' + c + '" data-go="#/pendencia/' + p.id + '">' +
-      '<div class="pend-top"><div>' +
-        '<div class="pend-desc">' + escapeHtml(it.descricao || '(item)') + '</div>' +
-        '<div class="pend-sub">Item ' + escapeHtml(it.codigo || '') + ' · aberta em ' + formatBr(p.aberta_em) + '</div>' +
+      '<div class="pend-top"><div class="pend-main">' +
+        '<div class="pend-desc">' + escapeHtml(titulo) + '</div>' +
+        obsLinha +
+        '<div class="pend-sub">' + tipoTag(p.tipo) + escapeHtml(sub) + '</div>' +
       '</div><span class="gpill ' + c + '">' + gravLabel(p.gravidade_base) + '</span><span class="chev">›</span></div>' +
       '<div class="pend-foot">' + prazoTag(p.prazo) +
         '<button class="btn btn-ghost btn-resolver" data-id="' + p.id + '">Marcar resolvido</button>' +
@@ -510,6 +522,8 @@
     var f = find(state.fazendas, p.fazenda_id);
     var it = p.itens || {};
     var c = gravClass(p.gravidade_base);
+    var geral = ehGeral(it);
+    var detTitulo = geral ? (p.observacao || 'Problema geral') : (it.descricao || '(item)');
 
     var html = crumb([['#/painel', 'Painel'],
       ['#/fazenda/' + p.fazenda_id, f ? f.nome : 'Fazenda'],
@@ -518,13 +532,14 @@
 
     html += '<div class="det">' +
       '<div class="det-h"><div>' +
-        '<div class="det-code">Item ' + escapeHtml(it.codigo || '') + ' · ' + escapeHtml(catNome(it.categoria)) + '</div>' +
-        '<div class="det-desc">' + escapeHtml(it.descricao || '(item)') + '</div>' +
+        '<div class="det-code">' + (geral ? 'Geral · não identificado' : 'Item ' + escapeHtml(it.codigo || '') + ' · ' + escapeHtml(catNome(it.categoria))) + '</div>' +
+        '<div class="det-desc">' + escapeHtml(detTitulo) + '</div>' +
       '</div><span class="gpill ' + c + '">' + gravLabel(p.gravidade_base) + '</span></div>' +
-      '<div style="margin-top:12px">' + prazoTag(p.prazo) + '</div>' +
+      '<div class="det-tags">' + tipoTag(p.tipo) + prazoTag(p.prazo) + '</div>' +
       '<div class="det-grid">' +
         detRow('Apontado por', '<span id="det-apont" class="muted">Carregando...</span>') +
-        detRow('Observação', p.observacao ? '"' + escapeHtml(p.observacao) + '"' : '<span class="muted">Sem observação.</span>') +
+        (geral ? '' : detRow('Observação', p.observacao ? '“' + escapeHtml(p.observacao) + '”' : '<span class="muted">Sem observação.</span>')) +
+        (p.vezes > 1 ? detRow('Repetiu', '<b>' + p.vezes + '×</b> — apareceu em mais de uma semana') : '') +
         detRow('Aberta em', formatBr(p.aberta_em)) +
         detRow('Histórico de gravidade', '<span id="det-hist" class="muted">Carregando...</span>') +
         '<div class="det-row" style="flex-direction:column;gap:8px"><span class="k">Foto da ficha</span><div id="det-foto"></div></div>' +
@@ -536,7 +551,7 @@
     bindCards();
     document.querySelector('.det-resolver').addEventListener('click', function () {
       confirmar('Marcar como resolvido?',
-        'A pendência "' + (it.descricao || 'item') + '" sai da lista de abertas. Você consegue ver depois no histórico.',
+        'A pendência “' + detTitulo + '” sai da lista de abertas. Você consegue ver depois no histórico.',
         'Sim, resolvido',
         function () { resolverPendencia(id, function () { location.hash = '#/trator/' + p.trator_id; }); });
     });
@@ -565,35 +580,50 @@
         }).join('<br>');
       });
 
-    // de qual ficha veio (operador, turno, observação, foto) — vazio até a Etapa 3
+    // de qual ficha veio (operador, turno, foto) — lê das marcações + Storage
     sb.from('marcacoes').select('observacao,fichas!inner(turno,semana_inicio,foto_path,trator_id,operadores(nome))')
       .eq('item_id', p.item_id).eq('fichas.trator_id', p.trator_id)
       .then(function (r) {
         var ap = document.getElementById('det-apont');
         var fo = document.getElementById('det-foto');
         var rows = (r && !r.error && r.data) ? r.data : [];
+        rows.sort(function (a, b) {
+          var sa = (a.fichas && a.fichas.semana_inicio) || '', sb2 = (b.fichas && b.fichas.semana_inicio) || '';
+          return sb2.localeCompare(sa); // mais recente primeiro
+        });
         if (ap) {
-          if (!rows.length) { ap.className = 'muted'; ap.textContent = 'Virá da ficha quando ela for enviada por foto (Etapa 3).'; }
+          if (!rows.length) { ap.className = 'muted'; ap.textContent = 'Sem ficha ligada a esta pendência.'; }
           else {
             ap.className = '';
             ap.innerHTML = rows.map(function (m) {
               var fi = m.fichas || {};
-              var op = fi.operadores && fi.operadores.nome ? fi.operadores.nome : 'Operador';
+              var op = fi.operadores && fi.operadores.nome ? fi.operadores.nome : 'Operador não identificado';
               var tur = { manha: 'manhã', noite: 'noite', unico: 'turno único' }[fi.turno] || fi.turno || '';
-              return escapeHtml(op) + (tur ? '<span class="turno">' + tur + '</span>' : '');
+              return escapeHtml(op) + (tur ? ' <span class="turno">' + tur + '</span>' : '') +
+                (fi.semana_inicio ? ' <span class="muted">· semana de ' + formatBr(fi.semana_inicio) + '</span>' : '');
             }).join('<br>');
           }
         }
         if (fo) {
           var comFoto = rows.filter(function (m) { return m.fichas && m.fichas.foto_path; });
           if (!comFoto.length) {
-            fo.innerHTML = '<div class="foto"><div class="ph">📷</div><div class="ft">Sem foto ainda' +
-              '<small>Aparece quando a ficha for enviada por foto (Etapa 3).</small></div></div>';
+            fo.innerHTML = '<div class="foto"><div class="ph">📷</div><div class="ft">Sem foto desta ficha.</div></div>';
           } else {
-            fo.innerHTML = comFoto.map(function (m) {
-              return '<div class="foto"><div class="ph">📷</div><div class="ft">Ficha ' + escapeHtml(m.fichas.semana_inicio || '') +
-                '<small>Toque para abrir.</small></div></div>';
+            fo.innerHTML = comFoto.map(function (m, i) {
+              return '<div class="foto foto-click" id="det-foto-' + i + '"><div class="ph">📷</div>' +
+                '<div class="ft">Ficha de ' + escapeHtml(formatBr(m.fichas.semana_inicio) || '') +
+                '<small>Toque para ampliar.</small></div></div>';
             }).join('');
+            comFoto.forEach(function (m, i) {
+              sb.storage.from('fichas').createSignedUrl(m.fichas.foto_path, 3600).then(function (s) {
+                var url = (s && s.data) ? s.data.signedUrl : '';
+                var box = document.getElementById('det-foto-' + i);
+                if (!box || !url) return;
+                var ph = box.querySelector('.ph');
+                if (ph) { ph.style.backgroundImage = 'url(' + url + ')'; ph.classList.add('has'); ph.textContent = ''; }
+                box.addEventListener('click', function () { abrirZoom(url); });
+              });
+            });
           }
         }
       });
@@ -658,6 +688,12 @@
   /* ---------- Configurações ---------- */
   function gravLabel(g) { return { grave: 'Grave', medio: 'Médio', leve: 'Leve' }[g] || g; }
   function gravClass(g) { return { grave: 'g', medio: 'm', leve: 'l' }[g] || 'l'; }
+  // etiqueta do tipo da pendência (Defeito / Dúvida / Não feito)
+  function tipoTag(t) {
+    var map = { defeito: ['Defeito', 't-defeito'], duvida: ['Dúvida', 't-duvida'], nao_feito: ['Não feito', 't-naofeito'] };
+    var x = map[t]; return x ? '<span class="ttag ' + x[1] + '">' + x[0] + '</span>' : '';
+  }
+  function ehGeral(it) { return it && it.codigo === 'GERAL'; }
   function gravPrazo(g) { return { grave: 2, medio: 7, leve: 14 }[g]; }
 
   function viewConfigMenu() {
