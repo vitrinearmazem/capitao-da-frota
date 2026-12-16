@@ -13,6 +13,7 @@
     tratores: [],        // [{id,fazenda_id,numero,modelo,implemento_tipo,roda_2_turnos}]
     pendencias: [],      // abertas, já com item+trator+fazenda
     itens: [],           // a régua do cliente (109 itens) [{id,codigo,descricao,categoria,gravidade,prazo_dias,numero_ficha}]
+    implementos: [],     // [{id,fazenda_id,numero,tipo,descricao,ativo}]
     operadores: null,    // carregado sob demanda em Configurações
     usuarios: null       // carregado sob demanda em Configurações
   };
@@ -161,12 +162,13 @@
         sb.from('fazendas').select('id,nome').order('nome'),
         sb.from('tratores').select('id,fazenda_id,numero,modelo,implemento_tipo,roda_2_turnos,roda_2_turnos_vigencia'),
         sb.from('pendencias')
-          .select('id,fazenda_id,trator_id,item_id,gravidade_base,prazo,aberta_em,observacao,status,' +
+          .select('id,fazenda_id,trator_id,item_id,implemento_id,vezes,gravidade_base,prazo,aberta_em,observacao,status,' +
             'itens(descricao,codigo,categoria,numero_ficha),tratores(numero,implemento_tipo)')
           .eq('status', 'aberta'),
         sb.from('itens')
           .select('id,codigo,descricao,categoria,gravidade,prazo_dias,numero_ficha')
-          .order('categoria').order('numero_ficha')
+          .order('categoria').order('numero_ficha'),
+        sb.from('implementos').select('id,fazenda_id,numero,tipo,descricao,ativo').eq('ativo', true).order('numero')
       ]);
     }).then(function (res) {
       state.clienteNome = res[0].data ? res[0].data.nome : '';
@@ -175,6 +177,7 @@
       state.tratores = res[2].data || [];
       state.pendencias = res[3].data || [];
       state.itens = res[4].data || [];
+      state.implementos = (res[5] && res[5].data) || [];
     });
   }
 
@@ -646,6 +649,11 @@
   function pendsDoItem(itemId) {
     return state.pendencias.filter(function (p) { return p.item_id === itemId; }).length;
   }
+  // itens visíveis na Configuração (esconde o "GERAL", usado só na conferência)
+  function itensChecklist() { return state.itens.filter(function (it) { return it.codigo !== 'GERAL'; }); }
+  // categorias que são de implemento (o defeito acompanha o implemento, não o trator)
+  var CAT_IMPLEMENTO = ['pulverizador', 'podadeira', 'rocadeira', 'transbordo', 'adubadeira', 'barra_herbicida'];
+  function itemEhImplemento(it) { return it && CAT_IMPLEMENTO.indexOf(it.categoria) >= 0; }
 
   /* ---------- Configurações ---------- */
   function gravLabel(g) { return { grave: 'Grave', medio: 'Médio', leve: 'Leve' }[g] || g; }
@@ -654,7 +662,7 @@
 
   function viewConfigMenu() {
     var secoes = [
-      ['gravidade', 'Itens e gravidade', state.itens.length + ' itens · mudar gravidade e prazo', true],
+      ['gravidade', 'Itens e gravidade', itensChecklist().length + ' itens · mudar gravidade e prazo', true],
       ['fazendas', 'Fazendas', state.fazendas.length + ' cadastradas', false],
       ['tratores', 'Tratores e implementos', state.tratores.length + ' cadastrados', false],
       ['operadores', 'Operadores', 'Lista por fazenda', false],
@@ -683,8 +691,9 @@
 
   function viewItensGravidade() {
     var html = crumb([['#/painel', 'Painel'], ['#/config', 'Configurações'], [null, 'Itens e gravidade']]);
-    html += '<div class="section-title">Itens do checklist (' + state.itens.length + ')</div>';
-    if (!state.itens.length) {
+    var itensCl = itensChecklist();
+    html += '<div class="section-title">Itens do checklist (' + itensCl.length + ')</div>';
+    if (!itensCl.length) {
       html += '<div class="empty"><div class="big">Nenhum item carregado.</div></div>';
       el.view.innerHTML = html; return;
     }
@@ -692,7 +701,7 @@
 
     // agrupa por categoria
     var mapa = {};
-    state.itens.forEach(function (it) {
+    itensCl.forEach(function (it) {
       var c = it.categoria || 'outros';
       (mapa[c] || (mapa[c] = [])).push(it);
     });
@@ -1021,27 +1030,370 @@
       });
   }
 
+  var IMPLEMENTO_TIPOS = ['Pulverizador', 'Transbordo', 'Roçadeira', 'Podadeira', 'Barra de herbicida', 'Adubadeira', 'Carreta', 'Outro'];
+  var confProxN = 0;
+
   function viewConferencia(id) {
     var html = crumb([['#/painel', 'Painel'], ['#/conferir', 'Conferir'], [null, 'Conferência']]);
     html += '<div class="section-title">Conferir ficha</div>';
     html += '<div id="conf-detail"><div class="loading" style="padding:18px">Carregando…</div></div>';
     el.view.innerHTML = html;
-    sb.from('envios').select('id,fazenda_id,foto_path,enviado_em,status').eq('id', id).single().then(function (r) {
+    // garante os operadores carregados (são usados no formulário)
+    var prep = (state.operadores === null)
+      ? sb.from('operadores').select('id,nome,fazenda_id,ativo').order('nome').then(function (r) { state.operadores = r.data || []; })
+      : Promise.resolve();
+    prep.then(function () {
+      return sb.from('envios').select('id,fazenda_id,foto_path,enviado_em,status').eq('id', id).single();
+    }).then(function (r) {
       var box = document.getElementById('conf-detail'); if (!box) return;
       if (r.error || !r.data) { box.innerHTML = '<div class="empty"><div class="big">Ficha não encontrada.</div></div>'; return; }
       var ev = r.data;
       sb.storage.from('fichas').createSignedUrl(ev.foto_path, 3600).then(function (s) {
         var url = (s && s.data) ? s.data.signedUrl : '';
-        box.innerHTML =
-          '<div class="conf-faz2">' + escapeHtml(nomeFaz(ev.fazenda_id)) + ' · enviada em ' + formatBrDataHora(ev.enviado_em) + '</div>' +
-          '<div class="conf-photo" id="conf-photo"><div class="ph">📷 carregando…</div></div>' +
-          '<div class="conf-soon">A tela de <b>preencher à mão e lançar as pendências</b> é o próximo passo. Por enquanto, toque na foto para abrir e dar <b>zoom</b> (a letra fica grande).</div>';
-        var ph = document.getElementById('conf-photo');
-        if (url) { ph.style.backgroundImage = 'url(' + url + ')'; ph.classList.add('has'); ph.innerHTML = ''; ph.addEventListener('click', function () { abrirZoom(url); }); }
-        else { ph.innerHTML = '<div class="ph">Não consegui abrir a foto.</div>'; }
+        montarConferencia(box, ev, url);
       });
     });
   }
+
+  function montarConferencia(box, ev, url) {
+    var trats = state.tratores.filter(function (t) { return t.fazenda_id === ev.fazenda_id; });
+    if (!trats.length) trats = state.tratores.slice();
+    trats.sort(function (a, b) { return String(a.numero).localeCompare(String(b.numero)); });
+    var ops = (state.operadores || []).filter(function (o) { return o.fazenda_id === ev.fazenda_id; });
+
+    var h = '';
+    h += '<div class="conf-faz2">' + escapeHtml(nomeFaz(ev.fazenda_id)) + ' · enviada em ' + formatBrDataHora(ev.enviado_em) + '</div>';
+    h += '<div class="conf-layout">';
+
+    // coluna da foto + descartar
+    h += '<div class="conf-foto-col">';
+    h += '<div class="conf-photo" id="conf-photo"><div class="ph">📷 carregando…</div></div>';
+    h += '<div class="conf-descartar"><button type="button" id="btn-descartar" class="btn btn-ghost">Descartar ficha</button>';
+    h += '<div id="descartar-box" class="descartar-box hide"><div class="dc-q">Por que descartar? (a foto fica guardada)</div>' +
+      '<button type="button" class="btn btn-ghost" data-motivo="repetida">Repetida</button>' +
+      '<button type="button" class="btn btn-ghost" data-motivo="ilegivel">Ilegível</button>' +
+      '<button type="button" class="btn btn-ghost" data-motivo="outro">Outro motivo</button></div></div>';
+    h += '</div>';
+
+    // coluna do formulário
+    h += '<div class="conf-form-col">';
+    h += '<div class="conf-sec">Dados da ficha</div>';
+    h += '<div class="field"><label>Tipo da ficha</label><div class="conf-radio">' +
+      '<label><input type="radio" name="tf" value="diaria" checked> Diária</label>' +
+      '<label><input type="radio" name="tf" value="quinzenal"> Quinzenal</label></div></div>';
+    h += '<div class="conf-grid2">';
+    h += '<div class="field"><label for="conf-trator">Trator</label><select id="conf-trator" class="inp"><option value="">Escolher…</option>' +
+      trats.map(function (t) { return '<option value="' + t.id + '">' + escapeHtml(t.numero + (t.modelo ? ' · ' + t.modelo : '')) + '</option>'; }).join('') + '</select></div>';
+    h += '<div class="field"><label for="conf-operador">Operador</label><select id="conf-operador" class="inp"><option value="">Escolher…</option>' +
+      ops.map(function (o) { return '<option value="' + o.id + '">' + escapeHtml(o.nome) + '</option>'; }).join('') +
+      '<option value="__novo__">+ novo operador…</option></select>' +
+      '<input id="conf-op-novo" class="inp hide" type="text" placeholder="nome do novo operador" style="margin-top:8px"></div>';
+    h += '</div>';
+    h += '<div class="conf-grid2">';
+    h += '<div class="field"><label for="conf-semana">Semana (segunda-feira)</label><input id="conf-semana" class="inp" type="date"></div>';
+    h += '<div class="field"><label for="conf-turno">Turno</label><select id="conf-turno" class="inp"><option value="unico">Único</option><option value="manha">Manhã</option><option value="noite">Noite</option></select></div>';
+    h += '</div>';
+    // implementos (escolhidos pelo número, do cadastro)
+    h += '<div class="field"><label>Implemento</label><div class="conf-impl" id="impl-1">' + selImplementoById(1, ev.fazenda_id) + '</div>';
+    h += '<div class="conf-impl hide" id="impl-2"><label class="impl-lbl">2º implemento (caso do 1194)</label>' + selImplementoById(2, ev.fazenda_id) + '</div>';
+    h += '<button type="button" id="btn-add-impl" class="linklike">+ adicionar 2º implemento</button></div>';
+    // horímetro (só quinzenal)
+    h += '<div id="conf-horbox" class="conf-grid2 hide">' +
+      '<div class="field"><label for="conf-hor1">Horímetro 1ª quinzena</label><input id="conf-hor1" class="inp" type="number" step="0.1" inputmode="decimal"></div>' +
+      '<div class="field"><label for="conf-hor2">Horímetro 2ª quinzena</label><input id="conf-hor2" class="inp" type="number" step="0.1" inputmode="decimal"></div></div>';
+    // avisos
+    h += '<div id="conf-warn-turnos" class="conf-warn hide">⚠ Este trator roda em 2 turnos — escolha manhã ou noite.</div>';
+    h += '<div id="conf-warn-rep" class="conf-warn hide">⚠ Já existe ficha deste trator nesta semana e turno.</div>';
+    // problemas
+    h += '<div class="conf-sec">Problemas encontrados</div>';
+    h += '<div id="conf-probs"></div>';
+    h += '<button type="button" id="btn-add-prob" class="btn btn-ghost">+ adicionar problema</button>';
+    h += '<div id="conf-msg" class="conf-msg"></div>';
+    h += '<button type="button" id="btn-lancar" class="btn btn-primary" style="margin-top:14px">Confirmar e lançar</button>';
+    h += '</div>'; // form-col
+    h += '</div>'; // layout
+    box.innerHTML = h;
+
+    // foto + zoom
+    var ph = document.getElementById('conf-photo');
+    if (url) { ph.style.backgroundImage = 'url(' + url + ')'; ph.classList.add('has'); ph.innerHTML = ''; ph.addEventListener('click', function () { abrirZoom(url); }); }
+    else { ph.innerHTML = '<div class="ph">Não consegui abrir a foto.</div>'; }
+
+    // interações
+    confProxN = 0;
+    adicionarProblema();
+    document.getElementById('btn-add-prob').addEventListener('click', adicionarProblema);
+    document.getElementById('conf-probs').addEventListener('click', function (e) {
+      var del = e.target.closest ? e.target.closest('.prob-del') : null;
+      if (del) { var row = del.closest('.prob-row'); if (row) row.parentNode.removeChild(row); }
+    });
+    on('tf', 'change', function () {
+      document.getElementById('conf-horbox').classList.toggle('hide', radioVal('tf') !== 'quinzenal');
+    }, true);
+    document.getElementById('conf-trator').addEventListener('change', function () {
+      var t = find(state.tratores, this.value);
+      var turnos = t && t.roda_2_turnos;
+      document.getElementById('conf-warn-turnos').classList.toggle('hide', !turnos);
+      if (turnos && document.getElementById('conf-turno').value === 'unico') document.getElementById('conf-turno').value = 'manha';
+      checarRepetida();
+    });
+    document.getElementById('conf-semana').addEventListener('change', checarRepetida);
+    document.getElementById('conf-turno').addEventListener('change', checarRepetida);
+    document.getElementById('conf-operador').addEventListener('change', function () {
+      document.getElementById('conf-op-novo').classList.toggle('hide', this.value !== '__novo__');
+    });
+    document.getElementById('btn-add-impl').addEventListener('click', function () {
+      document.getElementById('impl-2').classList.remove('hide'); this.classList.add('hide');
+    });
+    [1, 2].forEach(function (n) {
+      var selN = document.getElementById('conf-impl-sel-' + n);
+      if (selN) selN.addEventListener('change', function () {
+        var novo = document.getElementById('conf-impl-novo-' + n);
+        if (novo) novo.classList.toggle('hide', this.value !== '__novo__');
+      });
+    });
+    document.getElementById('btn-descartar').addEventListener('click', function () {
+      document.getElementById('descartar-box').classList.toggle('hide');
+    });
+    Array.prototype.forEach.call(document.querySelectorAll('#descartar-box [data-motivo]'), function (b) {
+      b.addEventListener('click', function () { descartarFicha(ev, b.getAttribute('data-motivo')); });
+    });
+    document.getElementById('btn-lancar').addEventListener('click', function () { lancarConferencia(ev); });
+  }
+
+  function selImplementoById(n, fazendaId) {
+    var imps = state.implementos.filter(function (o) { return o.fazenda_id === fazendaId; });
+    var tipos = IMPLEMENTO_TIPOS.map(function (t) { return '<option value="' + escapeHtml(t) + '">' + escapeHtml(t) + '</option>'; }).join('');
+    return '<select id="conf-impl-sel-' + n + '" class="inp impl-sel" data-n="' + n + '"><option value="">— nenhum —</option>' +
+      imps.map(function (o) { return '<option value="' + o.id + '">' + escapeHtml(o.numero + (o.tipo ? ' · ' + o.tipo : '')) + '</option>'; }).join('') +
+      '<option value="__novo__">+ novo implemento…</option></select>' +
+      '<div id="conf-impl-novo-' + n + '" class="impl-novo hide">' +
+      '<input id="conf-impl-num-' + n + '" class="inp" type="text" placeholder="número (ex.: 02-154)">' +
+      '<select id="conf-impl-tipo-' + n + '" class="inp"><option value="">Tipo…</option>' + tipos + '</select></div>';
+  }
+  function rotuloImpl(n) {
+    var s = document.getElementById('conf-impl-sel-' + n);
+    if (!s) return 'Implemento ' + n;
+    if (s.value === '__novo__') { var num = val('conf-impl-num-' + n); return num ? ('Novo: ' + num) : ('Implemento ' + n); }
+    if (s.value) { var o = s.options[s.selectedIndex]; return o ? o.text : ('Implemento ' + n); }
+    return 'Implemento ' + n;
+  }
+  function segundoImplementoAtivo() {
+    var b = document.getElementById('impl-2');
+    return b && !b.classList.contains('hide');
+  }
+  function preencherProbImpl(sel) {
+    sel.innerHTML = '<option value="1">' + escapeHtml(rotuloImpl(1)) + '</option>' +
+      (segundoImplementoAtivo() ? '<option value="2">' + escapeHtml(rotuloImpl(2)) + '</option>' : '') +
+      '<option value="t">É do trator</option>';
+  }
+
+  function optionsItensHTML() {
+    var mapa = {};
+    state.itens.forEach(function (it) { var c = it.categoria || 'outros'; (mapa[c] || (mapa[c] = [])).push(it); });
+    var cats = Object.keys(mapa).sort(function (a, b) { var d = catOrdem(a) - catOrdem(b); return d !== 0 ? d : a.localeCompare(b); });
+    var html = '<option value="">Escolher item…</option>';
+    cats.forEach(function (c) {
+      var its = mapa[c].slice().sort(function (a, b) { return (a.numero_ficha || 0) - (b.numero_ficha || 0); });
+      html += '<optgroup label="' + escapeHtml(catNome(c)) + '">';
+      its.forEach(function (it) { html += '<option value="' + it.id + '">' + escapeHtml(it.codigo + ' · ' + it.descricao) + '</option>'; });
+      html += '</optgroup>';
+    });
+    return html;
+  }
+
+  function adicionarProblema() {
+    var n = ++confProxN;
+    var dias = ['seg', 'ter', 'qua', 'qui', 'sex', 'sab'];
+    var div = document.createElement('div');
+    div.className = 'prob-row'; div.setAttribute('data-n', n);
+    div.innerHTML =
+      '<div class="field"><label>Item</label><select class="prob-item inp">' + optionsItensHTML() + '</select></div>' +
+      '<div class="field prob-impl-wrap hide"><label>Em qual implemento?</label><select class="prob-impl inp"></select></div>' +
+      '<div class="prob-tipo conf-radio">' +
+        '<label><input type="radio" name="pt' + n + '" value="defeito" checked> Defeito</label>' +
+        '<label><input type="radio" name="pt' + n + '" value="nao_feito"> Não foi feito</label>' +
+        '<label><input type="radio" name="pt' + n + '" value="duvida"> Dúvida</label>' +
+      '</div>' +
+      '<div class="prob-dias"><span>Dias:</span>' + dias.map(function (d) { return '<label><input type="checkbox" value="' + d + '"> ' + d + '</label>'; }).join('') + '</div>' +
+      '<div class="field"><label>Observação</label><input class="prob-obs inp" type="text" placeholder="o que foi anotado na ficha"></div>' +
+      '<button type="button" class="prob-del">remover problema</button>';
+    document.getElementById('conf-probs').appendChild(div);
+    var itemSel = div.querySelector('.prob-item');
+    itemSel.addEventListener('change', function () {
+      var it = find(state.itens, this.value);
+      var wrap = div.querySelector('.prob-impl-wrap');
+      // só pergunta o implemento quando é item de implemento E há 2 implementos na ficha
+      if (itemEhImplemento(it) && segundoImplementoAtivo()) {
+        preencherProbImpl(div.querySelector('.prob-impl'));
+        wrap.classList.remove('hide');
+      } else { wrap.classList.add('hide'); }
+    });
+  }
+
+  function coletarProblemas() {
+    var out = [];
+    Array.prototype.forEach.call(document.querySelectorAll('#conf-probs .prob-row'), function (row) {
+      var item = row.querySelector('.prob-item').value;
+      var obs = row.querySelector('.prob-obs').value.trim();
+      if (!item && !obs) return; // linha vazia: ignora
+      var tipo = 'defeito';
+      var tr = row.querySelector('input[type=radio]:checked'); if (tr) tipo = tr.value;
+      var dias = Array.prototype.filter.call(row.querySelectorAll('.prob-dias input:checked'), function () { return true; })
+        .map(function (c) { return c.value; }).join(',');
+      // a qual implemento o problema pertence: 1 / 2 / 't' (do trator)
+      var itemObj = find(state.itens, item);
+      var implChoice = 't';
+      if (itemEhImplemento(itemObj)) {
+        var wrap = row.querySelector('.prob-impl-wrap');
+        var pi = row.querySelector('.prob-impl');
+        implChoice = (wrap && !wrap.classList.contains('hide') && pi) ? pi.value : '1';
+      }
+      out.push({ item_id: item, tipo: tipo, dias: dias, obs: obs, implChoice: implChoice });
+    });
+    return out;
+  }
+
+  // resolve o implemento n: devolve o id (existente, recém-criado, ou null)
+  function resolverImpl(n, fazendaId, cb) {
+    var sel = val('conf-impl-sel-' + n);
+    if (!sel) { cb(null); return; }
+    if (sel !== '__novo__') { cb(sel); return; }
+    var numero = val('conf-impl-num-' + n).trim();
+    if (!numero) { cb(null); return; }
+    var tipo = val('conf-impl-tipo-' + n) || null;
+    sb.from('implementos').insert({ cliente_id: state.profile.cliente_id, fazenda_id: fazendaId, numero: numero, tipo: tipo })
+      .select('id,fazenda_id,numero,tipo').single().then(function (r) {
+        if (r.error) {
+          // número já existe no cliente (índice único) → usa o que já está lá
+          sb.from('implementos').select('id').eq('numero', numero).limit(1).then(function (f) {
+            cb(f.data && f.data[0] ? f.data[0].id : null);
+          });
+          return;
+        }
+        state.implementos.push({ id: r.data.id, fazenda_id: r.data.fazenda_id, numero: r.data.numero, tipo: r.data.tipo, ativo: true });
+        cb(r.data.id);
+      });
+  }
+
+  function checarRepetida() {
+    var tid = val('conf-trator'), semana = val('conf-semana'), turno = val('conf-turno');
+    var w = document.getElementById('conf-warn-rep'); if (!w) return;
+    if (!tid || !semana) { w.classList.add('hide'); return; }
+    sb.from('fichas').select('id').eq('trator_id', tid).eq('semana_inicio', semana).eq('turno', turno).then(function (r) {
+      w.classList.toggle('hide', !(r.data && r.data.length));
+    });
+  }
+
+  function lancarConferencia(ev) {
+    var msg = document.getElementById('conf-msg');
+    var tid = val('conf-trator'), semana = val('conf-semana');
+    if (!tid) { msgErro(msg, 'Escolha o trator.'); return; }
+    if (!semana) { msgErro(msg, 'Informe a semana (a segunda-feira do período).'); return; }
+    var trator = find(state.tratores, tid);
+    var turno = val('conf-turno');
+    var tipoFicha = radioVal('tf');
+    var hor1 = tipoFicha === 'quinzenal' ? numOrNull('conf-hor1') : null;
+    var hor2 = tipoFicha === 'quinzenal' ? numOrNull('conf-hor2') : null;
+    var btn = document.getElementById('btn-lancar'); btn.disabled = true;
+    msg.className = 'conf-msg'; msg.textContent = 'Lançando…';
+
+    comOperador(trator, function (opId) {
+      resolverImpl(1, trator.fazenda_id, function (impl1Id) {
+        resolverImpl(2, trator.fazenda_id, function (impl2Id) {
+          var ficha = {
+            cliente_id: state.profile.cliente_id, trator_id: tid, operador_id: opId,
+            semana_inicio: semana, turno: turno,
+            implemento_id: impl1Id, implemento_2_id: impl2Id,
+            tipo_ficha: tipoFicha, horimetro: hor1, horimetro_2: hor2,
+            foto_path: ev.foto_path, enviada_por: state.profile.id, status: 'conferida'
+          };
+          sb.from('fichas').insert(ficha).select('id').single().then(function (r) {
+            if (r.error) {
+              btn.disabled = false;
+              if (r.error.code === '23505' || /duplicate|unique/i.test(r.error.message || ''))
+                msgErro(msg, 'Já existe uma ficha deste trator nesta semana e turno (mesmo tipo). Se esta foto for repetida, use "Descartar ficha".');
+              else msgErro(msg, 'Não consegui criar a ficha: ' + r.error.message);
+              return;
+            }
+            processarPendencias(r.data.id, trator, impl1Id, impl2Id, coletarProblemas(), function () {
+              sb.from('envios').update({ status: 'conferido', ficha_id: r.data.id }).eq('id', ev.id).then(function () {
+                carregarTudo().then(function () { location.hash = '#/conferir'; }).catch(function () { location.hash = '#/conferir'; });
+              });
+            });
+          });
+        });
+      });
+    }, function (erro) { btn.disabled = false; msgErro(msg, erro); });
+  }
+
+  function comOperador(trator, done, falha) {
+    var sel = val('conf-operador');
+    if (sel !== '__novo__') { done(sel || null); return; }
+    var nome = val('conf-op-novo').trim();
+    if (!nome) { done(null); return; }
+    sb.from('operadores').insert({ cliente_id: state.profile.cliente_id, fazenda_id: trator.fazenda_id, nome: nome }).select('id').single().then(function (r) {
+      if (r.error) { falha('Não consegui cadastrar o operador: ' + r.error.message); return; }
+      if (state.operadores) state.operadores.push({ id: r.data.id, nome: nome, fazenda_id: trator.fazenda_id, ativo: true });
+      done(r.data.id);
+    });
+  }
+
+  function processarPendencias(fichaId, trator, impl1Id, impl2Id, probs, done) {
+    if (!probs.length) { done(); return; }
+    var hoje = new Date().toISOString().slice(0, 10);
+    // pendências abertas (do trator e dos implementos) para não duplicar
+    sb.from('pendencias').select('id,item_id,implemento_id,trator_id,vezes,observacao').eq('status', 'aberta').then(function (rr) {
+      var abertas = {};
+      (rr.data || []).forEach(function (p) {
+        if (p.implemento_id) abertas['i:' + p.implemento_id + ':' + p.item_id] = p;
+        else if (p.trator_id === trator.id) abertas['t:' + p.item_id] = p;
+      });
+      var i = 0;
+      (function next() {
+        if (i >= probs.length) { done(); return; }
+        var pr = probs[i]; var item = find(state.itens, pr.item_id);
+        // a qual implemento o defeito pertence (null = é do trator)
+        var implId = null;
+        if (itemEhImplemento(item)) implId = pr.implChoice === '2' ? impl2Id : (pr.implChoice === 't' ? null : impl1Id);
+        var chave = implId ? ('i:' + implId + ':' + pr.item_id) : ('t:' + pr.item_id);
+        sb.from('marcacoes').insert({ ficha_id: fichaId, item_id: pr.item_id, dias: pr.dias || null, observacao: pr.obs || null, tipo: pr.tipo }).then(function () {
+          var ex = abertas[chave];
+          if (ex) {
+            var novaObs = pr.obs ? ((ex.observacao ? ex.observacao + ' · ' : '') + pr.obs) : ex.observacao;
+            sb.from('pendencias').update({ vezes: (ex.vezes || 1) + 1, ultima_em: hoje, observacao: novaObs }).eq('id', ex.id).then(function () { i++; next(); });
+          } else {
+            var nova = {
+              cliente_id: state.profile.cliente_id, fazenda_id: trator.fazenda_id, trator_id: trator.id, item_id: pr.item_id,
+              implemento_id: implId, gravidade_base: item ? item.gravidade : 'medio', tipo: pr.tipo, status: 'aberta',
+              aberta_em: hoje, prazo: item ? addDias(hoje, item.prazo_dias || 0) : null, ultima_em: hoje, observacao: pr.obs || null
+            };
+            sb.from('pendencias').insert(nova).select('id').single().then(function (ins) {
+              if (!ins.error && ins.data) abertas[chave] = { id: ins.data.id, item_id: pr.item_id, implemento_id: implId, trator_id: trator.id, vezes: 1, observacao: pr.obs || null };
+              i++; next();
+            });
+          }
+        });
+      })();
+    });
+  }
+
+  function descartarFicha(ev, motivo) {
+    confirmar('Descartar esta ficha?', 'A foto continua guardada; nada é apagado. Motivo: ' + motivo + '.', 'Descartar', function () {
+      sb.from('envios').update({ status: 'descartado', motivo_descarte: motivo }).eq('id', ev.id).then(function (r) {
+        if (r.error) { alerta('Não consegui descartar: ' + r.error.message); return; }
+        location.hash = '#/conferir';
+      });
+    });
+  }
+
+  // utilitários da conferência
+  function val(id) { var e = document.getElementById(id); return e ? e.value : ''; }
+  function numOrNull(id) { var v = val(id); return v === '' ? null : (parseFloat(v.replace(',', '.')) || null); }
+  function radioVal(name) { var e = document.querySelector('input[name="' + name + '"]:checked'); return e ? e.value : ''; }
+  function msgErro(el2, texto) { el2.className = 'conf-msg err'; el2.textContent = texto; }
+  function addDias(baseISO, n) { var d = new Date(baseISO + 'T00:00:00'); d.setDate(d.getDate() + n); return d.toISOString().slice(0, 10); }
+  function on(name, ev2, fn) { Array.prototype.forEach.call(document.querySelectorAll('input[name="' + name + '"]'), function (r) { r.addEventListener(ev2, fn); }); }
 
   function abrirZoom(url) {
     document.getElementById('zoom-img').src = url;
