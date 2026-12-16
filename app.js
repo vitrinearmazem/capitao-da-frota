@@ -919,15 +919,18 @@
         fazs.map(function (f) { return '<option value="' + f.id + '">' + escapeHtml(f.nome) + '</option>'; }).join('') +
         '</select></div>';
     }
-    html += '<label class="send-btn" for="env-file">📷 Tirar ou escolher foto(s)</label>';
-    html += '<input id="env-file" type="file" accept="image/*" capture="environment" multiple class="hide">';
-    html += '<div class="send-hint">Pode mandar várias de uma vez. A foto é reduzida automaticamente para economizar espaço. O login e a fazenda já vão junto.</div>';
+    html += '<label class="send-btn" for="env-cam">📷 Tirar foto</label>';
+    html += '<input id="env-cam" type="file" accept="image/*" capture="environment" class="hide">';
+    html += '<label class="send-btn send-btn-2" for="env-gal">🖼️ Escolher da galeria</label>';
+    html += '<input id="env-gal" type="file" accept="image/*" multiple class="hide">';
+    html += '<div class="send-hint">Tire na hora ou escolha da galeria (pode mandar várias de uma vez). A foto é reduzida automaticamente para economizar espaço. O login e a fazenda já vão junto.</div>';
     html += '<div id="env-status" class="send-status"></div>';
     html += '</div>';
     html += '<div class="send-foot"><a class="btn btn-ghost" href="#/conferir">Ver fila de conferência ›</a></div>';
     el.view.innerHTML = html;
     bindCards();
-    document.getElementById('env-file').addEventListener('change', onEnviarFiles);
+    document.getElementById('env-cam').addEventListener('change', onEnviarFiles);
+    document.getElementById('env-gal').addEventListener('change', onEnviarFiles);
   }
 
   function onEnviarFiles(e) {

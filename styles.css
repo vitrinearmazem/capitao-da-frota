@@ -338,6 +338,11 @@ select.inp:focus{border-color:var(--accent)}
   transition:filter .15s;
 }
 .send-btn:hover{filter:brightness(1.08)}
+.send-btn-2{margin-top:10px;background:var(--surface-3);color:var(--ink);font-size:16px;padding:16px}
+.btn-install{background:var(--accent);color:#07152b;font-weight:700}
+.btn-install:hover{filter:brightness(1.08)}
+.install-bar{display:flex;align-items:center;gap:12px;justify-content:center;flex-wrap:wrap;padding:10px 14px;background:var(--surface-2);border-bottom:1px solid var(--line);color:var(--ink-dim);font-size:13.5px}
+.install-bar .btn{width:auto;padding:8px 14px}
 .send-hint{color:var(--ink-faint);font-size:13px;margin-top:12px;line-height:1.45}
 .send-status{margin-top:14px;font-size:14px;min-height:20px;color:var(--ink-dim)}
 .send-status.ok{color:var(--good)}
