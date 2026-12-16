@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Capitão da Frota</title>
-  <meta name="theme-color" content="#0C1012">
+  <meta name="theme-color" content="#12305c">
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="apple-touch-icon" href="icon-192.png">
   <meta name="apple-mobile-web-app-capable" content="yes">
@@ -12,7 +12,7 @@
   <meta name="apple-mobile-web-app-title" content="Cap. da Frota">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=Rajdhani:wght@500;600;700&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Anton&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
@@ -20,8 +20,7 @@
   <!-- LOGIN -->
   <div id="login" class="login-wrap hide">
     <form id="login-form" class="login-card">
-      <div class="lamp-strip"><span></span><span></span><span></span><span></span></div>
-      <div class="brand-title">CAPITÃO DA FROTA</div>
+      <img class="login-logo" src="logo-empilhado.png" alt="Capitão da Frota">
       <div id="login-sub" class="brand-sub">Painel de comando dos checklists</div>
       <div class="field" id="f-email">
         <label for="email">Email</label>
@@ -39,16 +38,19 @@
       <button type="button" id="btn-forgot" class="btn btn-ghost" style="width:100%;margin-top:10px">Esqueci minha senha</button>
       <button type="button" id="btn-voltar" class="btn btn-ghost hide" style="width:100%;margin-top:10px">Voltar ao login</button>
       <div id="login-msg" class="msg"></div>
+      <div class="login-rodape"><img src="rodape-armazem.png" alt="by Armazém do Agro"></div>
     </form>
   </div>
 
   <!-- APP -->
   <div id="app" class="hide">
     <div class="topbar">
-      <div class="mark"><b>▞</b> CAPITÃO DA FROTA</div>
+      <div class="mark"><img src="logo-horizontal.png" alt="Capitão da Frota"></div>
       <div id="top-client" class="client"></div>
       <div class="spacer"></div>
       <div id="top-who" class="who"></div>
+      <button id="btn-enviar" class="btn btn-ghost" style="padding:8px 12px" title="Enviar ficha">📷<span class="btn-label"> Enviar ficha</span></button>
+      <button id="btn-conferir" class="btn btn-ghost" style="padding:8px 12px" title="Conferir fichas">✅<span class="btn-label"> Conferir</span></button>
       <button id="btn-config" class="btn btn-ghost" style="padding:8px 12px" title="Configurações">⚙<span class="btn-label"> Configurações</span></button>
       <button id="btn-sair" class="btn btn-ghost" style="padding:8px 12px">Sair</button>
     </div>
@@ -67,6 +69,13 @@
         <button id="modal-ok" class="btn btn-primary">Confirmar</button>
       </div>
     </div>
+  </div>
+
+  <!-- VISOR DE FOTO (zoom em tela cheia) -->
+  <div id="foto-zoom" class="zoom-wrap hide">
+    <button id="zoom-close" class="zoom-close" title="Fechar">✕</button>
+    <img id="zoom-img" class="zoom-img" alt="Foto da ficha">
+    <div class="zoom-hint">Toque e arraste para mover · role para dar zoom · ✕ para fechar</div>
   </div>
 
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>

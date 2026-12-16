@@ -273,6 +273,8 @@
     if (parts[0] === 'fazenda' && parts[1]) return viewFazenda(parts[1]);
     if (parts[0] === 'trator' && parts[1]) return viewTrator(parts[1]);
     if (parts[0] === 'pendencia' && parts[1]) return viewPendencia(parts[1]);
+    if (parts[0] === 'enviar') return viewEnviar();
+    if (parts[0] === 'conferir') { if (parts[1]) return viewConferencia(parts[1]); return viewConferir(); }
     if (parts[0] === 'config') {
       if (parts[1] === 'item' && parts[2]) return viewItemGravidade(parts[2]);
       if (parts[1] === 'gravidade') return viewItensGravidade();
@@ -670,8 +672,13 @@
     });
     html += '</div>';
     html += '<div class="cfg-note">Por enquanto, só a gravidade dos itens é editável aqui. O cadastro de fazendas, tratores, operadores e usuários vem numa próxima etapa — esta tela serve para consultar.</div>';
+    html += '<div class="cfg-logout"><button id="cfg-sair" class="btn btn-ghost">Sair da conta</button></div>';
     el.view.innerHTML = html;
     bindCards();
+    var cs = document.getElementById('cfg-sair');
+    if (cs) cs.addEventListener('click', function () {
+      sb.auth.signOut().then(function () { location.reload(); });
+    });
   }
 
   function viewItensGravidade() {
@@ -889,6 +896,165 @@
     return h + '</tbody></table></div>';
   }
 
+  /* ---------- Etapa 3: Enviar ficha ---------- */
+  function fazendasParaEnvio() {
+    if (state.profile && state.profile.fazenda_id) {
+      var f = find(state.fazendas, state.profile.fazenda_id);
+      return f ? [f] : state.fazendas;
+    }
+    return state.fazendas;
+  }
+
+  function viewEnviar() {
+    var fazs = fazendasParaEnvio();
+    var html = crumb([['#/painel', 'Painel'], [null, 'Enviar ficha']]);
+    html += '<div class="section-title">Enviar ficha</div>';
+    html += '<div class="send-card">';
+    if (fazs.length === 1) {
+      html += '<input type="hidden" id="env-faz" value="' + fazs[0].id + '">';
+      html += '<div class="send-faz">Fazenda: <b>' + escapeHtml(fazs[0].nome) + '</b></div>';
+    } else {
+      html += '<div class="field"><label for="env-faz">Fazenda</label>' +
+        '<select id="env-faz" class="inp"><option value="">Escolha a fazenda…</option>' +
+        fazs.map(function (f) { return '<option value="' + f.id + '">' + escapeHtml(f.nome) + '</option>'; }).join('') +
+        '</select></div>';
+    }
+    html += '<label class="send-btn" for="env-file">📷 Tirar ou escolher foto(s)</label>';
+    html += '<input id="env-file" type="file" accept="image/*" capture="environment" multiple class="hide">';
+    html += '<div class="send-hint">Pode mandar várias de uma vez. A foto é reduzida automaticamente para economizar espaço. O login e a fazenda já vão junto.</div>';
+    html += '<div id="env-status" class="send-status"></div>';
+    html += '</div>';
+    html += '<div class="send-foot"><a class="btn btn-ghost" href="#/conferir">Ver fila de conferência ›</a></div>';
+    el.view.innerHTML = html;
+    bindCards();
+    document.getElementById('env-file').addEventListener('change', onEnviarFiles);
+  }
+
+  function onEnviarFiles(e) {
+    var fazEl = document.getElementById('env-faz');
+    var fazId = fazEl ? fazEl.value : '';
+    if (!fazId) { alerta('Escolha a fazenda antes de enviar a foto.'); e.target.value = ''; return; }
+    var files = Array.prototype.slice.call(e.target.files || []);
+    if (!files.length) return;
+    var status = document.getElementById('env-status');
+    var ok = 0, i = 0;
+    function next() {
+      if (i >= files.length) {
+        status.className = 'send-status ok';
+        status.innerHTML = ok + (ok === 1 ? ' ficha enviada' : ' fichas enviadas') + '! Já ' +
+          (ok === 1 ? 'está' : 'estão') + ' na <a href="#/conferir">fila de conferência</a>.';
+        e.target.value = '';
+        return;
+      }
+      status.className = 'send-status';
+      status.textContent = 'Enviando ' + (i + 1) + ' de ' + files.length + '…';
+      resizeImage(files[i], 1600, 0.7).then(function (blob) {
+        var path = state.profile.cliente_id + '/' + fazId + '/' + Date.now() + '_' + Math.random().toString(36).slice(2, 8) + '.jpg';
+        return sb.storage.from('fichas').upload(path, blob, { contentType: 'image/jpeg', upsert: false }).then(function (up) {
+          if (up.error) throw up.error;
+          return sb.from('envios').insert({
+            cliente_id: state.profile.cliente_id, fazenda_id: fazId, foto_path: path,
+            enviado_por: state.profile.id, status: 'pendente'
+          });
+        });
+      }).then(function (ins) {
+        if (ins && ins.error) throw ins.error;
+        ok++; i++; next();
+      }).catch(function (err) {
+        status.className = 'send-status err';
+        status.textContent = 'Erro ao enviar a foto ' + (i + 1) + ': ' + (err.message || err) + '. Confira o preparo do Storage e tente de novo.';
+      });
+    }
+    next();
+  }
+
+  function resizeImage(file, maxDim, quality) {
+    return new Promise(function (resolve, reject) {
+      var url = URL.createObjectURL(file);
+      var img = new Image();
+      img.onload = function () {
+        URL.revokeObjectURL(url);
+        var scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+        var cw = Math.max(1, Math.round(img.width * scale));
+        var ch = Math.max(1, Math.round(img.height * scale));
+        var canvas = document.createElement('canvas');
+        canvas.width = cw; canvas.height = ch;
+        canvas.getContext('2d').drawImage(img, 0, 0, cw, ch);
+        canvas.toBlob(function (blob) { blob ? resolve(blob) : reject(new Error('não consegui processar a imagem')); }, 'image/jpeg', quality || 0.7);
+      };
+      img.onerror = function () { URL.revokeObjectURL(url); reject(new Error('não consegui abrir a imagem')); };
+      img.src = url;
+    });
+  }
+
+  /* ---------- Etapa 3: Fila de conferência ---------- */
+  function viewConferir() {
+    var html = crumb([['#/painel', 'Painel'], [null, 'Conferir fichas']]);
+    html += '<div class="section-title">Fichas aguardando conferência</div>';
+    html += '<div id="conf-list"><div class="loading" style="padding:18px">Carregando…</div></div>';
+    el.view.innerHTML = html;
+    sb.from('envios').select('id,fazenda_id,foto_path,enviado_em,status').eq('status', 'pendente').order('enviado_em', { ascending: true })
+      .then(function (r) {
+        var box = document.getElementById('conf-list'); if (!box) return;
+        if (r.error) { box.innerHTML = '<div class="empty"><div class="big">Não consegui carregar a fila.</div><div>' + escapeHtml(r.error.message) + '</div></div>'; return; }
+        var rows = r.data || [];
+        if (!rows.length) { box.innerHTML = '<div class="empty"><div class="big">Nada para conferir 👍</div><div>Quando chegarem fotos novas, elas aparecem aqui.</div></div>'; return; }
+        box.innerHTML = '<div class="conf-grid">' + rows.map(function (ev) {
+          return '<div class="conf-item" data-go="#/conferir/' + ev.id + '">' +
+            '<div class="conf-thumb" id="th-' + ev.id + '"><div class="ph">📷</div></div>' +
+            '<div class="conf-info"><div class="conf-faz">' + escapeHtml(nomeFaz(ev.fazenda_id)) + '</div>' +
+            '<div class="conf-when">Enviada em ' + formatBrDataHora(ev.enviado_em) + '</div>' +
+            '<div class="conf-cta">Conferir ›</div></div></div>';
+        }).join('') + '</div>';
+        bindCards();
+        rows.forEach(function (ev) {
+          sb.storage.from('fichas').createSignedUrl(ev.foto_path, 3600).then(function (s) {
+            if (s && s.data && s.data.signedUrl) {
+              var t = document.getElementById('th-' + ev.id);
+              if (t) { t.style.backgroundImage = 'url(' + s.data.signedUrl + ')'; t.classList.add('has'); t.innerHTML = ''; }
+            }
+          });
+        });
+      });
+  }
+
+  function viewConferencia(id) {
+    var html = crumb([['#/painel', 'Painel'], ['#/conferir', 'Conferir'], [null, 'Conferência']]);
+    html += '<div class="section-title">Conferir ficha</div>';
+    html += '<div id="conf-detail"><div class="loading" style="padding:18px">Carregando…</div></div>';
+    el.view.innerHTML = html;
+    sb.from('envios').select('id,fazenda_id,foto_path,enviado_em,status').eq('id', id).single().then(function (r) {
+      var box = document.getElementById('conf-detail'); if (!box) return;
+      if (r.error || !r.data) { box.innerHTML = '<div class="empty"><div class="big">Ficha não encontrada.</div></div>'; return; }
+      var ev = r.data;
+      sb.storage.from('fichas').createSignedUrl(ev.foto_path, 3600).then(function (s) {
+        var url = (s && s.data) ? s.data.signedUrl : '';
+        box.innerHTML =
+          '<div class="conf-faz2">' + escapeHtml(nomeFaz(ev.fazenda_id)) + ' · enviada em ' + formatBrDataHora(ev.enviado_em) + '</div>' +
+          '<div class="conf-photo" id="conf-photo"><div class="ph">📷 carregando…</div></div>' +
+          '<div class="conf-soon">A tela de <b>preencher à mão e lançar as pendências</b> é o próximo passo. Por enquanto, toque na foto para abrir e dar <b>zoom</b> (a letra fica grande).</div>';
+        var ph = document.getElementById('conf-photo');
+        if (url) { ph.style.backgroundImage = 'url(' + url + ')'; ph.classList.add('has'); ph.innerHTML = ''; ph.addEventListener('click', function () { abrirZoom(url); }); }
+        else { ph.innerHTML = '<div class="ph">Não consegui abrir a foto.</div>'; }
+      });
+    });
+  }
+
+  function abrirZoom(url) {
+    document.getElementById('zoom-img').src = url;
+    document.getElementById('foto-zoom').classList.remove('hide');
+  }
+  function fecharZoom() {
+    document.getElementById('foto-zoom').classList.add('hide');
+    document.getElementById('zoom-img').src = '';
+  }
+  function nomeFaz(fid) { var f = find(state.fazendas, fid); return f ? f.nome : '—'; }
+  function formatBrDataHora(s) {
+    if (!s) return '';
+    var d = new Date(s);
+    return pad2(d.getDate()) + '/' + pad2(d.getMonth() + 1) + '/' + d.getFullYear() + ' ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes());
+  }
+
   /* ---------- Util ---------- */
   function crumb(items) {
     var h = '<div class="crumb">';
@@ -911,6 +1077,13 @@
       return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
     });
   }
+
+  // Enviar / Conferir
+  document.getElementById('btn-enviar').addEventListener('click', function () { location.hash = '#/enviar'; });
+  document.getElementById('btn-conferir').addEventListener('click', function () { location.hash = '#/conferir'; });
+  // Visor de foto (zoom)
+  document.getElementById('zoom-close').addEventListener('click', fecharZoom);
+  document.getElementById('foto-zoom').addEventListener('click', function (e) { if (e.target.id === 'foto-zoom') fecharZoom(); });
 
   // Configurações
   document.getElementById('btn-config').addEventListener('click', function () {
