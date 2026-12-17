@@ -196,7 +196,7 @@
     function ok(p, fb) { return p.then(function (r) { return (r && !r.error && r.data) ? r.data : fb; }).catch(function () { return fb; }); }
     return Promise.all([
       ok(sb.from('manutencao_intervalos').select('tipo,horas'), []),
-      ok(sb.from('trocas_oleo').select('trator_id,tipo,data,horimetro').order('data', { ascending: false }), []),
+      ok(sb.from('trocas_oleo').select('id,trator_id,tipo,data,horimetro').order('data', { ascending: false }), []),
       ok(sb.from('fichas').select('trator_id,horimetro,horimetro_2,semana_inicio'), [])
     ]).then(function (res) {
       state.intervalos = {};
@@ -328,6 +328,11 @@
     if (['dono', 'gerente_geral', 'administrador', 'provedor'].indexOf(p) >= 0) return true;
     return p === 'gerente_fazenda' && state.profile.fazenda_id === fazendaId;
   }
+  // corrigir/excluir troca: dono, chefe de frotas, administrador
+  function podeEditarTroca() {
+    return state.profile && ['dono', 'gerente_geral', 'administrador', 'provedor'].indexOf(state.profile.perfil) >= 0;
+  }
+  function nomeTipoOleo(tipo) { return tipo === 'motor' ? 'Óleo do motor' : 'Óleo hidráulico'; }
   // situação do óleo de um tipo: sem_leitura / sem_registro / vencida / proxima / emdia
   function statusOleo(tid, tipo) {
     var intervalo = intervaloDe(tipo);
@@ -699,9 +704,27 @@
         '<div class="oleo-stat">' + escapeHtml(oleoTexto(s)) + '</div>' +
         '</div>';
     });
+    // lista das trocas já registradas (com corrigir/excluir para quem pode)
+    var lista = state.trocas.filter(function (x) { return x.trator_id === t.id; })
+      .slice().sort(function (a, b) { return (b.data || '').localeCompare(a.data || ''); });
+    if (lista.length) {
+      h += '<div class="trocas-lista"><div class="tl-tit">Trocas registradas</div>';
+      lista.forEach(function (x) {
+        h += '<div class="tl-row"><div class="tl-info">' + escapeHtml(nomeTipoOleo(x.tipo)) +
+          ' · ' + escapeHtml(formatBr(x.data)) + ' · ' + escapeHtml(formatHoras(x.horimetro)) + '</div>';
+        if (podeEditarTroca() && x.id) {
+          h += '<div class="tl-acts"><button type="button" class="linklike tl-edit" data-id="' + x.id + '">Corrigir</button>' +
+            '<button type="button" class="linklike tl-del" data-id="' + x.id + '">Excluir</button></div>';
+        }
+        h += '</div>';
+      });
+      h += '</div>';
+    }
     h += '<div id="oleo-dica" class="oleo-dica hide"></div>';
     if (podeRegistrarTroca(t.fazenda_id)) {
       h += '<button type="button" id="btn-troca" class="btn btn-ghost" style="margin-top:6px">Registrar troca de óleo</button>';
+      h += '<div id="troca-form" class="troca-form hide"></div>';
+    } else {
       h += '<div id="troca-form" class="troca-form hide"></div>';
     }
     h += '</div>';
@@ -724,41 +747,78 @@
         box.classList.remove('hide');
       });
     var btn = document.getElementById('btn-troca');
-    if (!btn) return;
-    btn.addEventListener('click', function () {
+    if (btn) btn.addEventListener('click', function () {
       var box = document.getElementById('troca-form');
       if (!box) return;
       if (!box.classList.contains('hide')) { box.classList.add('hide'); return; }
-      var atual = state.horimetros[t.id];
-      box.innerHTML =
-        '<div class="field"><label for="tr-tipo">Qual óleo foi trocado?</label><select id="tr-tipo" class="inp">' +
-          '<option value="motor">Óleo do motor</option><option value="hidraulico">Óleo hidráulico</option></select></div>' +
-        '<div class="conf-grid2">' +
-          '<div class="field"><label for="tr-data">Data da troca</label><input id="tr-data" class="inp" type="date"></div>' +
-          '<div class="field"><label for="tr-hor">Horímetro no dia</label><input id="tr-hor" class="inp" type="number" step="0.1" inputmode="decimal"></div>' +
-        '</div>' +
-        '<div id="tr-msg" class="conf-msg"></div>' +
-        '<button type="button" id="tr-salvar" class="btn btn-primary">Salvar troca</button>';
-      box.classList.remove('hide');
-      document.getElementById('tr-data').value = new Date().toISOString().slice(0, 10);
-      if (atual) document.getElementById('tr-hor').value = atual.valor;
-      document.getElementById('tr-salvar').addEventListener('click', function () { salvarTroca(t); });
+      abrirFormTroca(t, null);
+    });
+    // corrigir / excluir trocas já registradas
+    Array.prototype.forEach.call(document.querySelectorAll('.tl-edit'), function (b) {
+      b.addEventListener('click', function () {
+        var tr = findTroca(b.getAttribute('data-id'));
+        if (tr) abrirFormTroca(t, tr);
+      });
+    });
+    Array.prototype.forEach.call(document.querySelectorAll('.tl-del'), function (b) {
+      b.addEventListener('click', function () {
+        var tr = findTroca(b.getAttribute('data-id'));
+        if (!tr) return;
+        confirmar('Excluir esta troca?',
+          nomeTipoOleo(tr.tipo) + ' · ' + formatBr(tr.data) + ' · ' + formatHoras(tr.horimetro) + '. O aviso será recalculado.',
+          'Excluir', function () { excluirTroca(t, tr.id); });
+      });
     });
   }
-  function salvarTroca(t) {
+  function findTroca(id) { for (var i = 0; i < state.trocas.length; i++) if (state.trocas[i].id === id) return state.trocas[i]; return null; }
+
+  // abre o formulário de troca; se 'troca' vier, é correção (update), senão é novo (insert)
+  function abrirFormTroca(t, troca) {
+    var box = document.getElementById('troca-form');
+    if (!box) return;
+    var atual = state.horimetros[t.id];
+    box.innerHTML =
+      '<div class="field"><label for="tr-tipo">Qual óleo foi trocado?</label><select id="tr-tipo" class="inp">' +
+        '<option value="motor">Óleo do motor</option><option value="hidraulico">Óleo hidráulico</option></select></div>' +
+      '<div class="conf-grid2">' +
+        '<div class="field"><label for="tr-data">Data da troca</label><input id="tr-data" class="inp" type="date"></div>' +
+        '<div class="field"><label for="tr-hor">Horímetro no dia</label><input id="tr-hor" class="inp" type="number" step="0.1" inputmode="decimal"></div>' +
+      '</div>' +
+      '<div id="tr-msg" class="conf-msg"></div>' +
+      '<button type="button" id="tr-salvar" class="btn btn-primary">' + (troca ? 'Salvar correção' : 'Salvar troca') + '</button>';
+    box.classList.remove('hide');
+    document.getElementById('tr-tipo').value = troca ? troca.tipo : 'motor';
+    document.getElementById('tr-data').value = troca ? troca.data : new Date().toISOString().slice(0, 10);
+    document.getElementById('tr-hor').value = troca ? troca.horimetro : (atual ? atual.valor : '');
+    document.getElementById('tr-salvar').addEventListener('click', function () { salvarTroca(t, troca ? troca.id : null); });
+  }
+  function salvarTroca(t, editandoId) {
     var msg = document.getElementById('tr-msg');
     var tipo = val('tr-tipo'), data = val('tr-data'), hor = numOrNull('tr-hor');
     if (!data) { msgErro(msg, 'Escolha a data da troca.'); return; }
     if (hor == null) { msgErro(msg, 'Informe o horímetro do dia da troca.'); return; }
     var btn = document.getElementById('tr-salvar'); btn.disabled = true;
     msg.className = 'conf-msg'; msg.textContent = 'Salvando…';
-    sb.from('trocas_oleo').insert({
-      cliente_id: state.profile.cliente_id, fazenda_id: t.fazenda_id, trator_id: t.id,
-      tipo: tipo, data: data, horimetro: hor, registrada_por: state.profile.id
-    }).then(function (r) {
+    var done = function (r) {
       if (r.error) { btn.disabled = false; msgErro(msg, 'Não consegui salvar: ' + r.error.message); return; }
-      state.trocas.unshift({ trator_id: t.id, tipo: tipo, data: data, horimetro: hor });
-      viewTrator(t.id);
+      carregarManutencao().then(function () { viewTrator(t.id); }).catch(function () { viewTrator(t.id); });
+    };
+    if (editandoId) {
+      sb.from('trocas_oleo').update({
+        tipo: tipo, data: data, horimetro: hor,
+        alterada_por: state.profile.id, alterada_em: new Date().toISOString()
+      }).eq('id', editandoId).then(done);
+    } else {
+      sb.from('trocas_oleo').insert({
+        cliente_id: state.profile.cliente_id, fazenda_id: t.fazenda_id, trator_id: t.id,
+        tipo: tipo, data: data, horimetro: hor, registrada_por: state.profile.id
+      }).then(done);
+    }
+  }
+  function excluirTroca(t, id) {
+    sb.from('trocas_oleo').delete().eq('id', id).then(function (r) {
+      if (r.error) { alerta('Não consegui excluir: ' + r.error.message); return; }
+      carregarManutencao().then(function () { viewTrator(t.id); }).catch(function () { viewTrator(t.id); });
     });
   }
 
