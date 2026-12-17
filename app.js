@@ -2361,6 +2361,23 @@
     }
     return null;
   }
+  // casa o item lido: 1º pelo código do cadastro (TR04, PV19); como reserva, se vier só o
+  // número impresso, casa por numero_ficha (preferindo a seção do trator quando há empate).
+  function acharItemLeitura(it) {
+    var porCodigo = acharItem(it && it.codigo);
+    if (porCodigo) return porCodigo;
+    var raw = (it && it.codigo != null) ? String(it.codigo).trim() : '';
+    var nf = raw.replace(/\D/g, '');
+    if (!nf) return null;
+    var alvo = String(parseInt(nf, 10));
+    var cand = state.itens.filter(function (x) {
+      return String(x.numero_ficha) === alvo && String(x.codigo).toUpperCase() !== 'GERAL';
+    });
+    if (!cand.length) return null;
+    if (cand.length === 1) return cand[0];
+    var trat = cand.filter(function (x) { return x.categoria === 'trator'; });
+    return trat.length ? trat[0] : cand[0];
+  }
   function setRadio(name, valor) {
     var e = document.querySelector('input[name="' + name + '"][value="' + valor + '"]');
     if (e) { e.checked = true; return true; }
@@ -2418,17 +2435,26 @@
 
     document.getElementById('conf-probs').innerHTML = '';
     confProxN = 0;
-    var itensIA = (d.itens || []).filter(function (it) {
-      if (!it) return false;
-      var m = it.marca;
-      return m === 'X' || m === 'N' || m === 'duvida' || m === 'ok_vermelho' || m === 'branco' || (it.obs && String(it.obs).trim());
-    });
     var naoCasados = [];
-    itensIA.forEach(function (it) {
-      var item = acharItem(it.codigo);
+    var naoVerificados = [];
+    var criouProb = 0;
+    (d.itens || []).forEach(function (it) {
+      if (!it) return;
+      var m = it.marca;
+      var obs = it.obs ? String(it.obs).trim() : '';
+      var alerta = m === 'X' || m === 'N' || m === 'duvida' || m === 'ok_vermelho';
+      // item em branco SEM observação = "não verificado" (só informativo, não vira pendência)
+      if (!alerta && !obs) {
+        if (m === 'branco' || !m) {
+          var inv = acharItemLeitura(it);
+          naoVerificados.push(inv ? inv.codigo : (it.codigo || it.descricao || '?'));
+        }
+        return;
+      }
+      var item = acharItemLeitura(it);
       if (!item) {
-        if (it.obs) naoCasados.push((it.codigo ? (it.codigo + ': ') : '') + it.obs);
-        else if (it.descricao) naoCasados.push(it.descricao + ' (' + (it.marca || '?') + ')');
+        if (obs) naoCasados.push((it.codigo ? (it.codigo + ': ') : '') + obs);
+        else if (it.descricao) naoCasados.push(it.descricao + ' (' + (m || '?') + ')');
         return;
       }
       adicionarProblema();
@@ -2438,17 +2464,18 @@
       var selItem = row.querySelector('.prob-item');
       selItem.value = item.id;
       var evc = document.createEvent('HTMLEvents'); evc.initEvent('change', true, false); selItem.dispatchEvent(evc);
-      var tipo = (it.confianca === 'duvida' || it.marca === 'duvida' || it.marca === 'ok_vermelho') ? 'duvida' : 'defeito';
+      var tipo = (it.confianca === 'duvida' || m === 'duvida' || m === 'ok_vermelho') ? 'duvida' : 'defeito';
       setRadio('pt' + n, tipo);
       var dias = it.dias || [];
       Array.prototype.forEach.call(row.querySelectorAll('.prob-dias input'), function (c) {
         if (dias.indexOf(c.value) >= 0) c.checked = true;
       });
-      var obs = it.obs ? String(it.obs).trim() : '';
-      if (!obs && it.marca === 'ok_vermelho') obs = 'marcado "OK" em caneta vermelha';
-      row.querySelector('.prob-obs').value = obs;
+      var obsFinal = obs;
+      if (!obsFinal && m === 'ok_vermelho') obsFinal = 'marcado "OK" em caneta vermelha';
+      row.querySelector('.prob-obs').value = obsFinal;
+      criouProb++;
     });
-    if (itensIA.length === 0) adicionarProblema();
+    if (criouProb === 0) adicionarProblema();
 
     var extras = naoCasados.slice();
     if (d.observacoes_gerais && String(d.observacoes_gerais).trim()) extras.unshift(String(d.observacoes_gerais).trim());
@@ -2456,12 +2483,9 @@
     if (d.aviso && String(d.aviso).trim()) avisos.push(escapeHtml(String(d.aviso).trim()));
 
     var cab = '✨ Pré-preenchido pela IA. <b>Confira tudo</b> antes de lançar.';
-    if (avisos.length) {
-      cab += '<ul class="conf-ia-list"><li>' + avisos.join('</li><li>') + '</li></ul>';
-      iaMsg(cab, 'warn');
-    } else {
-      iaMsg(cab, 'ok');
-    }
+    if (avisos.length) cab += '<ul class="conf-ia-list"><li>' + avisos.join('</li><li>') + '</li></ul>';
+    if (naoVerificados.length) cab += '<div class="conf-ia-nv">Não verificados (em branco, sem observação — não viram pendência): ' + escapeHtml(naoVerificados.join(', ')) + '</div>';
+    iaMsg(cab, avisos.length ? 'warn' : 'ok');
   }
 
   function selImplementoById(n, fazendaId) {
