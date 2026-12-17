@@ -406,7 +406,7 @@
     if (esperado === 0) return null;
     var recebido = {};
     fichas.forEach(function (f) {
-      if (!naSemana(f.semana_inicio, semana)) return;
+      if (!naSemana(f.semana_inicio, semana) || !ehDiaria(f)) return; // só a diária conta
       var ed = soData(f.enviada_em);
       if (ed && ed <= semana.tercaISO) recebido[f.trator_id + '|' + (f.turno || '')] = true;
     });
@@ -418,26 +418,30 @@
   function detalhePrazo(semana, fichas) {
     var esperado = 0;
     state.tratores.forEach(function (t) { if (!tratorParado(t.id)) esperado += t.roda_2_turnos ? 2 : 1; });
-    // recebida = existe ficha com semana_inicio dentro da semana (conta as fichas);
-    // no prazo = enviada_em até a terça seguinte; fora do prazo = depois disso
-    var recebido = 0, fora = 0;
+    // recebida = trator+turno com ficha DIÁRIA na semana (uma vez só); a quinzenal convive com a
+    // diária e NÃO entra na conta. no prazo = enviada até a terça seguinte.
+    var slots = {}; // trator|turno -> chegou no prazo?
     fichas.forEach(function (f) {
-      if (!naSemana(f.semana_inicio, semana)) return;
-      recebido++;
-      var ed = soData(f.enviada_em);
-      if (!(ed && ed <= semana.tercaISO)) fora++;
+      if (!naSemana(f.semana_inicio, semana) || !ehDiaria(f)) return;
+      var k = f.trator_id + '|' + (f.turno || '');
+      var ed = soData(f.enviada_em), noPrazo = !!(ed && ed <= semana.tercaISO);
+      if (!(k in slots) || noPrazo) slots[k] = noPrazo; // se algum do slot veio no prazo, conta no prazo
     });
+    var recebido = 0, fora = 0;
+    Object.keys(slots).forEach(function (k) { recebido++; if (!slots[k]) fora++; });
     var noPrazo = recebido - fora;
     return { esperado: esperado, recebido: recebido, fora: fora, noPrazo: noPrazo, pct: esperado ? Math.round(100 * Math.min(noPrazo, esperado) / esperado) : null };
   }
   // DD/MM a partir de um YYYY-MM-DD (ignora hora/fuso)
   function ddmm(iso) { var s = soData(iso); return s ? s.slice(8, 10) + '/' + s.slice(5, 7) : ''; }
+  // ficha diária (a quinzenal convive com a diária e não entra na conta de recebidas/esperadas)
+  function ehDiaria(f) { return (f.tipo_ficha || 'diaria') !== 'quinzenal'; }
   // fichas de uma semana (domingo–sábado): por fazenda, quantas esperadas (1 por trator ativo, 2 se roda 2 turnos),
   // quantas chegaram e a lista do que faltou (número + turno quando é trator de 2 turnos). Trator parado não conta.
   function faltamFichas(semana, fichas) {
     var recebidas = {}; // trator_id -> { manha:true, noite:true, unico:true }
     fichas.forEach(function (f) {
-      if (!naSemana(f.semana_inicio, semana)) return;
+      if (!naSemana(f.semana_inicio, semana) || !ehDiaria(f)) return; // só a diária conta
       var set = recebidas[f.trator_id] || (recebidas[f.trator_id] = {});
       set[f.turno || 'unico'] = true;
     });
@@ -630,7 +634,7 @@
     }
     Promise.all([
       g(sb.from('pendencias').select('fazenda_id,trator_id,item_id,gravidade_base,aberta_em,resolvida_em,prazo,status'), []),
-      g(sb.from('fichas').select('trator_id,turno,operador_id,semana_inicio,enviada_em'), []),
+      g(sb.from('fichas').select('trator_id,turno,tipo_ficha,operador_id,semana_inicio,enviada_em'), []),
       g(sb.from('marcacoes').select('fichas!inner(trator_id,turno,semana_inicio,operadores(nome))').gte('fichas.semana_inicio', desde4), []),
       g(sb.from('marcacoes').select('item_id,fichas!inner(trator_id,semana_inicio)'), [])
     ]).then(function (res) {
