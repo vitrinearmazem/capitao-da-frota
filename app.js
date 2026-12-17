@@ -430,6 +430,39 @@
     var noPrazo = recebido - fora;
     return { esperado: esperado, recebido: recebido, fora: fora, noPrazo: noPrazo, pct: esperado ? Math.round(100 * Math.min(noPrazo, esperado) / esperado) : null };
   }
+  // DD/MM a partir de um YYYY-MM-DD (ignora hora/fuso)
+  function ddmm(iso) { var s = soData(iso); return s ? s.slice(8, 10) + '/' + s.slice(5, 7) : ''; }
+  // fichas de uma semana (domingo–sábado): por fazenda, quantas esperadas (1 por trator ativo, 2 se roda 2 turnos),
+  // quantas chegaram e a lista do que faltou (número + turno quando é trator de 2 turnos). Trator parado não conta.
+  function faltamFichas(semana, fichas) {
+    var recebidas = {}; // trator_id -> { manha:true, noite:true, unico:true }
+    fichas.forEach(function (f) {
+      if (!naSemana(f.semana_inicio, semana)) return;
+      var set = recebidas[f.trator_id] || (recebidas[f.trator_id] = {});
+      set[f.turno || 'unico'] = true;
+    });
+    var porFaz = {};
+    state.tratores.forEach(function (t) {
+      if (tratorParado(t.id)) return;
+      var fz = porFaz[t.fazenda_id] || (porFaz[t.fazenda_id] = { esp: 0, chegou: 0, faltam: [] });
+      var set = recebidas[t.id] || {};
+      if (t.roda_2_turnos) {
+        var extras = set.unico ? 1 : 0; // ficha sem turno definido cobre um dos dois
+        ['manha', 'noite'].forEach(function (tur) {
+          fz.esp++;
+          var tem = set[tur];
+          if (!tem && extras > 0) { tem = true; extras--; }
+          if (tem) fz.chegou++;
+          else fz.faltam.push({ numero: t.numero, turno: tur });
+        });
+      } else {
+        fz.esp++;
+        if (set.manha || set.noite || set.unico) fz.chegou++;
+        else fz.faltam.push({ numero: t.numero, turno: '' });
+      }
+    });
+    return porFaz;
+  }
   // situação do óleo de um tipo: sem_leitura / sem_registro / vencida / proxima / emdia
   function statusOleo(tid, tipo) {
     var intervalo = intervaloDe(tipo);
@@ -641,12 +674,14 @@
     for (var i = semanas.length - 1; i >= 0; i--) { if (semanas[i].tercaISO < hojeISO) { semCompleta = semanas[i]; break; } }
     var detFechada = semCompleta ? detalhePrazo(semCompleta, fichas) : null;
     var pctFechada = detFechada ? detFechada.pct : null;
-    // semana em andamento: quantas fichas já chegaram de quantas esperadas
-    var detAtual = detalhePrazo(atual, fichas);
-    var espAtual = detAtual.esperado, nAtual = detAtual.recebido;
-    // pendência mais antiga (das abertas de verdade)
-    var antiga = null;
-    state.pendencias.forEach(function (p) { if (!antiga || (p.aberta_em || '') < (antiga.aberta_em || '')) antiga = p; });
+    // pendência mais antiga: conta da SEMANA DA PRIMEIRA FICHA em que o problema apareceu
+    // (mesma origem do gráfico de evolução), não do aberta_em da carga. O prazo não muda.
+    var antiga = null, antigaOrigemISO = null;
+    state.pendencias.forEach(function (p) {
+      var oISO = soData(origem[p.trator_id + '|' + p.item_id] || p.aberta_em);
+      if (!oISO) return;
+      if (!antigaOrigemISO || oISO < antigaOrigemISO) { antigaOrigemISO = oISO; antiga = p; }
+    });
 
     var h = '<div class="kpis">';
     h += dirKpi('Fazendas em alerta', fAlertaAgora, cmp(fAlertaAgora, fAlertaAntes, true), fAlertaAgora > 0 ? 'atencao' : '');
@@ -658,12 +693,13 @@
     } else {
       pctInfo = 'nenhuma semana fechada ainda';
     }
-    pctInfo += ' · esta semana: ' + nAtual + ' de ' + espAtual + ' até agora';
     h += dirKpi('Fichas recebidas no prazo', pctFechada == null ? '—' : pctFechada + '%', '<span class="dl-eq">' + escapeHtml(pctInfo) + '</span>', 'conferir');
-    if (antiga) {
-      var dAnt = Math.abs(diasRestantes(antiga.aberta_em) || 0);
-      var ondeAnt = nomeFaz(antiga.fazenda_id) + (antiga.itens && antiga.itens.descricao ? ' · ' + antiga.itens.descricao : '');
-      h += dirKpi('Pendência mais antiga', dAnt + (dAnt === 1 ? ' dia' : ' dias'), '', '', ondeAnt);
+    if (antiga && antigaOrigemISO) {
+      var semDe = inicioSemana(new Date(antigaOrigemISO + 'T00:00:00'));
+      var nSem = Math.round((inicioSemana(new Date(hojeISO + 'T00:00:00')) - semDe) / (7 * 86400000));
+      var valAnt = nSem <= 0 ? 'esta semana' : '~' + nSem + (nSem === 1 ? ' semana' : ' semanas');
+      var ondeAnt = 'desde ' + ddmm(antigaOrigemISO) + ' · ' + nomeFaz(antiga.fazenda_id) + (antiga.itens && antiga.itens.descricao ? ' · ' + antiga.itens.descricao : '');
+      h += dirKpi('Pendência mais antiga', valAnt, '', '', ondeAnt);
     } else {
       h += dirKpi('Pendência mais antiga', '—', '', '', 'nenhuma aberta');
     }
@@ -707,24 +743,49 @@
     }
     h += '</div>';
 
-    // ---- fichas que não chegaram (semana atual) ----
-    var recebidoSemana = {};
-    fichas.forEach(function (f) { if (naSemana(f.semana_inicio, atual)) recebidoSemana[f.trator_id] = true; });
-    var faltam = {};
-    state.tratores.forEach(function (t) { if (tratorParado(t.id)) return; if (!recebidoSemana[t.id]) faltam[t.fazenda_id] = (faltam[t.fazenda_id] || 0) + 1; });
-    var fazFaltam = Object.keys(faltam);
-    h += '<div class="dir-card"><div class="dir-card-tit">Fichas que não chegaram (esta semana)</div>';
-    if (!fazFaltam.length) {
-      h += '<div class="hist-empty">Todas as fichas desta semana chegaram (ou os tratores estão parados). 👍</div>';
+    // ---- fichas que não chegaram (semana ANTERIOR; a corrente ainda está sendo preenchida) ----
+    // o operador lança a ficha na segunda/terça da semana seguinte, então a semana corrente nunca cobra ficha.
+    var alvo = semanas[semanas.length - 2] || atual; // semana passada (domingo–sábado)
+    var prazoCorrendo = hojeISO <= alvo.tercaISO;    // prazo = até a terça da semana seguinte
+    var ff = faltamFichas(alvo, fichas);
+    var fids = Object.keys(ff).filter(function (fid) { return ff[fid].esp > 0; });
+    if (prazoCorrendo) {
+      // prazo ainda correndo: tom neutro, "X de Y chegaram"
+      h += '<div class="dir-card"><div class="dir-card-tit">Fichas da semana de ' + alvo.label + ' · prazo até terça ' + ddmm(alvo.tercaISO) + '</div>';
+      if (!fids.length) {
+        h += '<div class="hist-empty">Nenhum trator ativo para cobrar ficha. 👍</div>';
+      } else {
+        h += '<div class="dir-list">';
+        fids.sort(function (a, b) { return (ff[b].esp - ff[b].chegou) - (ff[a].esp - ff[a].chegou); }).forEach(function (fid) {
+          var r = ff[fid];
+          h += '<div class="dl-row dl-neutro" data-go="#/fazenda/' + fid + '"><span>' + escapeHtml(nomeFaz(fid)) + '</span>' +
+            '<span class="dl-n">' + r.chegou + ' de ' + r.esp + ' chegaram</span></div>';
+        });
+        h += '</div>';
+      }
+      h += '</div>';
     } else {
-      h += '<div class="dir-list">';
-      fazFaltam.sort(function (a, b) { return faltam[b] - faltam[a]; }).forEach(function (fid) {
-        h += '<div class="dl-row" data-go="#/fazenda/' + fid + '"><span>' + escapeHtml(nomeFaz(fid)) + '</span>' +
-          '<span class="dl-n">' + faltam[fid] + (faltam[fid] === 1 ? ' trator sem ficha' : ' tratores sem ficha') + '</span></div>';
-      });
+      // prazo vencido: lista os tratores que faltaram (número + turno se for 2 turnos)
+      h += '<div class="dir-card"><div class="dir-card-tit">Fichas que não chegaram · semana de ' + alvo.label + '</div>';
+      var faltaFids = fids.filter(function (fid) { return ff[fid].faltam.length; });
+      if (!faltaFids.length) {
+        h += '<div class="hist-empty">Todas as fichas da semana de ' + alvo.label + ' chegaram (ou os tratores estão parados). 👍</div>';
+      } else {
+        h += '<div class="dir-list">';
+        faltaFids.sort(function (a, b) { return ff[b].faltam.length - ff[a].faltam.length; }).forEach(function (fid) {
+          var r = ff[fid];
+          var nums = r.faltam.map(function (x) {
+            return escapeHtml(x.numero) + (x.turno ? ' (' + (x.turno === 'manha' ? 'manhã' : 'noite') + ')' : '');
+          }).join(', ');
+          h += '<div class="dl-row dl-falta" data-go="#/fazenda/' + fid + '">' +
+            '<div class="dl-faz-l"><span class="dl-faz-n">' + escapeHtml(nomeFaz(fid)) + '</span>' +
+            '<span class="dl-n">' + r.faltam.length + (r.faltam.length === 1 ? ' ficha faltando' : ' fichas faltando') + '</span></div>' +
+            '<div class="dl-trs">' + nums + '</div></div>';
+        });
+        h += '</div>';
+      }
       h += '</div>';
     }
-    h += '</div>';
 
     // ---- divergência entre turnos ----
     var cont = contarTurnos(marcs);
