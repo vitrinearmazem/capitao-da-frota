@@ -18,6 +18,7 @@
     intervalos: {},      // intervalos de troca de óleo por tipo {motor:400, hidraulico:1200}
     trocas: [],          // trocas de óleo registradas [{trator_id,tipo,data,horimetro}]
     horimetros: {},      // horímetro atual por trator {trator_id:{valor,data}}
+    parados: {},         // trator parado {trator_id:{parado,desde,motivo}}
     operadores: null,    // carregado sob demanda em Configurações
     usuarios: null       // carregado sob demanda em Configurações
   };
@@ -145,6 +146,8 @@
     el.app.classList.remove('hide');
     el.view.innerHTML = '<div class="loading">Carregando o painel...</div>';
     carregarTudo().then(function () {
+      var bd = document.getElementById('btn-diretoria');
+      if (bd) bd.classList.toggle('hide', !podeVerDiretoria());
       if (!location.hash) location.hash = '#/painel';
       else roteador();
     }).catch(function (err) {
@@ -197,11 +200,14 @@
     return Promise.all([
       ok(sb.from('manutencao_intervalos').select('tipo,horas'), []),
       ok(sb.from('trocas_oleo').select('id,trator_id,tipo,data,horimetro').order('data', { ascending: false }), []),
-      ok(sb.from('fichas').select('trator_id,horimetro,horimetro_2,semana_inicio'), [])
+      ok(sb.from('fichas').select('trator_id,horimetro,horimetro_2,semana_inicio'), []),
+      ok(sb.from('tratores').select('id,parado,parado_desde,parado_motivo'), [])
     ]).then(function (res) {
       state.intervalos = {};
       res[0].forEach(function (r) { state.intervalos[r.tipo] = r.horas; });
       state.trocas = res[1];
+      state.parados = {};
+      res[3].forEach(function (t) { if (t.parado) state.parados[t.id] = { parado: true, desde: t.parado_desde, motivo: t.parado_motivo }; });
       // horímetro atual de cada trator = maior leitura registrada (o horímetro só sobe)
       var H = {};
       res[2].forEach(function (f) {
@@ -333,6 +339,68 @@
     return state.profile && ['dono', 'gerente_geral', 'administrador', 'provedor'].indexOf(state.profile.perfil) >= 0;
   }
   function nomeTipoOleo(tipo) { return tipo === 'motor' ? 'Óleo do motor' : 'Óleo hidráulico'; }
+
+  /* ---------- Visão da diretoria: permissões, trator parado, semanas ---------- */
+  function podeVerDiretoria() {
+    return state.profile && ['dono', 'gerente_geral', 'provedor'].indexOf(state.profile.perfil) >= 0;
+  }
+  function tratorParado(tid) { return !!(state.parados[tid] && state.parados[tid].parado); }
+  // marcar parado: dono, chefe de frotas, administrador e gerente da fazenda (só a dele)
+  function podeParar(fazendaId) {
+    if (!state.profile) return false;
+    var p = state.profile.perfil;
+    if (['dono', 'gerente_geral', 'administrador', 'provedor'].indexOf(p) >= 0) return true;
+    return p === 'gerente_fazenda' && state.profile.fazenda_id === fazendaId;
+  }
+  // semanas começam no DOMINGO (preferência do Vitor)
+  function inicioSemana(d) { var x = new Date(d); x.setHours(0, 0, 0, 0); x.setDate(x.getDate() - x.getDay()); return x; }
+  function isoDe(d) { return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()); }
+  function addDiasDate(d, n) { var x = new Date(d); x.setDate(x.getDate() + n); return x; }
+  function semanaDomingoDe(iso) { if (!iso) return ''; return isoDe(inicioSemana(new Date(iso + 'T00:00:00'))); }
+  function semanasRecentes(n) {
+    var dom = inicioSemana(new Date()), out = [];
+    for (var i = n - 1; i >= 0; i--) {
+      var ini = addDiasDate(dom, -7 * i), fimExcl = addDiasDate(ini, 7);
+      out.push({ iniISO: isoDe(ini), fimExclISO: isoDe(fimExcl), tercaISO: isoDe(addDiasDate(fimExcl, 2)), label: pad2(ini.getDate()) + '/' + pad2(ini.getMonth() + 1) });
+    }
+    return out;
+  }
+  // pendências abertas no fim de uma semana (fimExclISO = domingo seguinte), por fazenda e no total
+  function snapshotSemana(fimExclISO, pends) {
+    var porFaz = {}, tot = { g: 0, m: 0, l: 0 };
+    pends.forEach(function (p) {
+      var aberta = p.aberta_em && p.aberta_em < fimExclISO;
+      var fechada = p.resolvida_em && p.resolvida_em < fimExclISO;
+      if (!aberta || fechada) return;
+      var f = porFaz[p.fazenda_id] || (porFaz[p.fazenda_id] = { g: 0, m: 0, l: 0, atras: 0, total: 0 });
+      f.total++;
+      if (p.gravidade_base === 'grave') { f.g++; tot.g++; }
+      else if (p.gravidade_base === 'medio') { f.m++; tot.m++; }
+      else { f.l++; tot.l++; }
+      if (p.prazo && p.prazo < fimExclISO) f.atras++;
+    });
+    return { porFaz: porFaz, tot: tot };
+  }
+  function fazendasEmAlerta(snap) {
+    var n = 0;
+    Object.keys(snap.porFaz).forEach(function (fid) { var f = snap.porFaz[fid]; if (f.g > 0 || f.atras > 0) n++; });
+    return n;
+  }
+  // % de fichas no prazo numa semana: esperado = 1 por trator ativo (2 se roda 2 turnos);
+  // no prazo = ficha daquela semana enviada até a terça da semana seguinte
+  function percentNoPrazo(semana, fichas) {
+    var esperado = 0;
+    state.tratores.forEach(function (t) { if (!tratorParado(t.id)) esperado += t.roda_2_turnos ? 2 : 1; });
+    if (esperado === 0) return null;
+    var recebido = {};
+    fichas.forEach(function (f) {
+      if (semanaDomingoDe(f.semana_inicio) !== semana.iniISO) return;
+      var ed = (f.enviada_em || '').slice(0, 10);
+      if (ed && ed <= semana.tercaISO) recebido[f.trator_id + '|' + (f.turno || '')] = true;
+    });
+    var n = Object.keys(recebido).length;
+    return Math.round(100 * Math.min(n, esperado) / esperado);
+  }
   // situação do óleo de um tipo: sem_leitura / sem_registro / vencida / proxima / emdia
   function statusOleo(tid, tipo) {
     var intervalo = intervaloDe(tipo);
@@ -372,6 +440,7 @@
     if (parts[0] === 'pendencia' && parts[1]) return viewPendencia(parts[1]);
     if (parts[0] === 'enviar') return viewEnviar();
     if (parts[0] === 'conferir') { if (parts[1]) return viewConferencia(parts[1]); return viewConferir(); }
+    if (parts[0] === 'diretoria') return viewDiretoria();
     if (parts[0] === 'config') {
       if (parts[1] === 'item' && parts[2]) return viewItemGravidade(parts[2]);
       if (parts[1] === 'gravidade') return viewItensGravidade();
@@ -467,6 +536,204 @@
     return '<span class="prazo">Vence em ' + pior + ' dias</span>';
   }
 
+  /* ---------- Tela: Visão da diretoria ---------- */
+  function viewDiretoria() {
+    if (!podeVerDiretoria()) { location.hash = '#/painel'; return; }
+    var html = crumb([['#/painel', 'Painel'], [null, 'Diretoria']]);
+    html += '<div class="section-title">Visão da diretoria</div>';
+    html += '<div id="dir-body"><div class="loading" style="padding:18px">Carregando a evolução da frota…</div></div>';
+    el.view.innerHTML = html;
+    var semanas = semanasRecentes(8);
+    var desde4 = semanas[Math.max(0, semanas.length - 4)].iniISO;
+    function g(p, fb) { return p.then(function (r) { return (r && !r.error && r.data) ? r.data : fb; }).catch(function () { return fb; }); }
+    Promise.all([
+      g(sb.from('pendencias').select('fazenda_id,trator_id,gravidade_base,aberta_em,resolvida_em,prazo,status'), []),
+      g(sb.from('fichas').select('trator_id,fazenda_id,turno,operador_id,semana_inicio,enviada_em'), []),
+      g(sb.from('marcacoes').select('fichas!inner(trator_id,turno,semana_inicio,operadores(nome))').gte('fichas.semana_inicio', desde4), [])
+    ]).then(function (res) {
+      renderDiretoria(res[0], res[1], res[2], semanas);
+    });
+  }
+
+  function renderDiretoria(pends, fichas, marcs, semanas) {
+    var box = document.getElementById('dir-body'); if (!box) return;
+    var hojeISO = new Date().toISOString().slice(0, 10);
+    var atual = semanas[semanas.length - 1];
+    var snapAgora = snapshotSemana(isoDe(addDiasDate(new Date(), 1)), pends);
+    var snapFimPassada = snapshotSemana(atual.iniISO, pends); // fim da semana passada
+
+    // ---- cartões do topo ----
+    var fAlertaAgora = fazendasEmAlerta(snapAgora), fAlertaAntes = fazendasEmAlerta(snapFimPassada);
+    var gravesAgora = snapAgora.tot.g, gravesAntes = snapFimPassada.tot.g;
+    // % no prazo: última semana cuja terça já passou
+    var semCompleta = null, semAnterior = null;
+    for (var i = semanas.length - 1; i >= 0; i--) { if (semanas[i].tercaISO < hojeISO) { semCompleta = semanas[i]; semAnterior = semanas[i - 1] || null; break; } }
+    var pctAgora = semCompleta ? percentNoPrazo(semCompleta, fichas) : null;
+    var pctAntes = semAnterior ? percentNoPrazo(semAnterior, fichas) : null;
+    // pendência mais antiga (das abertas de verdade)
+    var antiga = null;
+    state.pendencias.forEach(function (p) { if (!antiga || (p.aberta_em || '') < (antiga.aberta_em || '')) antiga = p; });
+
+    var h = '<div class="kpis">';
+    h += dirKpi('Fazendas em alerta', fAlertaAgora, delta(fAlertaAgora, fAlertaAntes, true), fAlertaAgora > 0 ? 'atencao' : '');
+    h += dirKpi('Pendências graves abertas', gravesAgora, delta(gravesAgora, gravesAntes, true), gravesAgora > 0 ? 'grave' : '');
+    h += dirKpi('Fichas recebidas no prazo', pctAgora == null ? '—' : pctAgora + '%', (pctAgora != null && pctAntes != null) ? delta(pctAgora, pctAntes, false) : '', 'conferir');
+    if (antiga) {
+      var dAnt = Math.abs(diasRestantes(antiga.aberta_em) || 0);
+      var ondeAnt = nomeFaz(antiga.fazenda_id) + (antiga.itens && antiga.itens.descricao ? ' · ' + antiga.itens.descricao : '');
+      h += dirKpi('Pendência mais antiga', dAnt + ' dias', '', '', ondeAnt);
+    } else {
+      h += dirKpi('Pendência mais antiga', '—', '', '', 'nenhuma aberta');
+    }
+    h += '</div>';
+
+    // ---- gráfico de evolução ----
+    h += '<div class="dir-card"><div class="dir-card-tit">Evolução da frota</div>' +
+      '<div class="dir-card-sub">Pendências abertas por semana, por gravidade — últimas ' + semanas.length + ' semanas</div>';
+    h += chartEvolucao(semanas, pends);
+    h += '<div class="chart-leg"><span class="lg g">Graves</span><span class="lg m">Médios</span><span class="lg l">Leves</span></div>';
+    h += '</div>';
+
+    // ---- fazendas por urgência (com tendência) ----
+    h += '<div class="dir-card"><div class="dir-card-tit">Fazendas por urgência</div>';
+    var totPorFazSem = semanas.map(function (s) { return snapshotSemana(s.fimExclISO, pends).porFaz; });
+    var linhas = state.fazendas.map(function (f) {
+      var r = resumoFazenda(f.id);
+      var serie = totPorFazSem.map(function (pf) { return (pf[f.id] && pf[f.id].total) || 0; });
+      return { f: f, r: r, serie: serie };
+    }).filter(function (x) { return x.r.total > 0 || x.serie.some(function (v) { return v > 0; }); })
+      .sort(function (a, b) {
+        if (pesoEstado(a.r.estado) !== pesoEstado(b.r.estado)) return pesoEstado(a.r.estado) - pesoEstado(b.r.estado);
+        return b.r.total - a.r.total;
+      });
+    if (!linhas.length) {
+      h += '<div class="hist-empty">Ainda sem pendências para mostrar tendência.</div>';
+    } else {
+      h += '<div class="dir-table">';
+      h += '<div class="dt-head"><span>Fazenda</span><span>Estado</span><span>Graves</span><span>Abertas</span><span>Tendência</span><span>Prazo</span></div>';
+      linhas.forEach(function (x) {
+        h += '<div class="dt-row" data-go="#/fazenda/' + x.f.id + '">' +
+          '<span class="dt-faz">' + escapeHtml(x.f.nome) + '</span>' +
+          '<span>' + pill(x.r.estado, x.r.label) + '</span>' +
+          '<span class="dt-num g" data-l="Graves: ">' + x.r.g + '</span>' +
+          '<span class="dt-num" data-l="Abertas: ">' + x.r.total + '</span>' +
+          '<span class="dt-trend">' + sparkline(x.serie) + ' ' + tendenciaTexto(x.serie) + '</span>' +
+          '<span class="dt-prazo">' + prazoResumo(x.r.pior) + '</span>' +
+          '</div>';
+      });
+      h += '</div>';
+    }
+    h += '</div>';
+
+    // ---- fichas que não chegaram (semana atual) ----
+    var recebidoSemana = {};
+    fichas.forEach(function (f) { if (semanaDomingoDe(f.semana_inicio) === atual.iniISO) recebidoSemana[f.trator_id] = true; });
+    var faltam = {};
+    state.tratores.forEach(function (t) { if (tratorParado(t.id)) return; if (!recebidoSemana[t.id]) faltam[t.fazenda_id] = (faltam[t.fazenda_id] || 0) + 1; });
+    var fazFaltam = Object.keys(faltam);
+    h += '<div class="dir-card"><div class="dir-card-tit">Fichas que não chegaram (esta semana)</div>';
+    if (!fazFaltam.length) {
+      h += '<div class="hist-empty">Todas as fichas desta semana chegaram (ou os tratores estão parados). 👍</div>';
+    } else {
+      h += '<div class="dir-list">';
+      fazFaltam.sort(function (a, b) { return faltam[b] - faltam[a]; }).forEach(function (fid) {
+        h += '<div class="dl-row" data-go="#/fazenda/' + fid + '"><span>' + escapeHtml(nomeFaz(fid)) + '</span>' +
+          '<span class="dl-n">' + faltam[fid] + (faltam[fid] === 1 ? ' trator sem ficha' : ' tratores sem ficha') + '</span></div>';
+      });
+      h += '</div>';
+    }
+    h += '</div>';
+
+    // ---- divergência entre turnos ----
+    var cont = contarTurnos(marcs);
+    var divs = state.tratores.filter(function (t) { return t.roda_2_turnos && cont[t.id] && alertaDiverg(cont[t.id]); });
+    h += '<div class="dir-card"><div class="dir-card-tit">Divergência entre turnos</div>' +
+      '<div class="dir-card-sub">Mesmo trator, dois turnos anotando quantidades bem diferentes nas últimas 4 semanas. Confira — você decide.</div>';
+    if (!divs.length) {
+      h += '<div class="hist-empty">Nenhuma divergência grande entre turnos agora.</div>';
+    } else {
+      divs.forEach(function (t) {
+        var c = cont[t.id];
+        h += '<div class="diverg" data-go="#/trator/' + t.id + '">' +
+          '<div class="dv-tit">⚠ Trator ' + escapeHtml(t.numero) + ' · ' + escapeHtml(nomeFaz(t.fazenda_id)) + '</div>' +
+          '<div class="dv-rows">' +
+            dvRow(c.manha.nome || 'Turno da manhã', 'manhã', c.manha.n, Math.max(c.manha.n, c.noite.n)) +
+            dvRow(c.noite.nome || 'Turno da noite', 'noite', c.noite.n, Math.max(c.manha.n, c.noite.n)) +
+          '</div></div>';
+      });
+    }
+    h += '</div>';
+
+    box.innerHTML = h;
+    bindCards();
+  }
+
+  function dirKpi(label, value, deltaHtml, cls, foot) {
+    return '<div class="kpi ' + (cls || '') + '"><div class="label">' + escapeHtml(label) + '</div>' +
+      '<div class="value">' + value + '</div>' +
+      '<div class="foot">' + (deltaHtml || (foot ? escapeHtml(foot) : '&nbsp;')) + '</div></div>';
+  }
+  function delta(agora, antes, maisEhPior) {
+    if (antes == null) return '&nbsp;';
+    var d = agora - antes;
+    if (d === 0) return '<span class="dl-eq">igual à semana passada</span>';
+    var pior = maisEhPior ? d > 0 : d < 0;
+    var seta = d > 0 ? '▲' : '▼';
+    var cls = pior ? 'dl-bad' : 'dl-good';
+    return '<span class="' + cls + '">' + seta + ' ' + Math.abs(d) + ' vs. semana passada</span>';
+  }
+  function chartEvolucao(semanas, pends) {
+    var dados = semanas.map(function (s) { var t = snapshotSemana(s.fimExclISO, pends).tot; return { g: t.g, m: t.m, l: t.l, tot: t.g + t.m + t.l, label: s.label }; });
+    var max = Math.max(1, Math.max.apply(null, dados.map(function (d) { return d.tot; })));
+    var W = 100, H = 48, n = dados.length, bw = W / n * 0.6, gap = W / n;
+    var svg = '<svg class="chart" viewBox="0 0 ' + W + ' ' + H + '" preserveAspectRatio="none" role="img">';
+    dados.forEach(function (d, i) {
+      var x = i * gap + (gap - bw) / 2, y = H;
+      [['#57B6CC', d.l], ['#FFB020', d.m], ['#FF5A4F', d.g]].forEach(function (seg) {
+        var hh = (seg[1] / max) * (H - 1);
+        if (hh > 0) { y -= hh; svg += '<rect x="' + x.toFixed(1) + '" y="' + y.toFixed(1) + '" width="' + bw.toFixed(1) + '" height="' + hh.toFixed(1) + '" fill="' + seg[0] + '"/>'; }
+      });
+    });
+    svg += '</svg>';
+    var tops = '<div class="chart-row chart-tops">' + dados.map(function (d) { return '<span>' + (d.tot > 0 ? d.tot : '') + '</span>'; }).join('') + '</div>';
+    var labs = '<div class="chart-row chart-labs">' + dados.map(function (d) { return '<span>' + d.label + '</span>'; }).join('') + '</div>';
+    return '<div class="chart-wrap">' + tops + svg + labs + '</div>';
+  }
+  function sparkline(vals) {
+    if (!vals.length) return '';
+    var max = Math.max(1, Math.max.apply(null, vals)), n = vals.length, W = 46, H = 14;
+    var pts = vals.map(function (v, i) { var x = (n === 1) ? 0 : (i / (n - 1)) * W; var y = H - (v / max) * (H - 2) - 1; return x.toFixed(1) + ',' + y.toFixed(1); });
+    var subiu = vals[n - 1] > vals[Math.max(0, n - 2)];
+    return '<svg class="spark" viewBox="0 0 ' + W + ' ' + H + '" preserveAspectRatio="none"><polyline points="' + pts.join(' ') + '" fill="none" stroke="' + (subiu ? '#FF8277' : '#35C27A') + '" stroke-width="1.4"/></svg>';
+  }
+  function tendenciaTexto(vals) {
+    var n = vals.length; if (n < 2) return '<span class="tr-eq">—</span>';
+    var a = vals[n - 1], b = vals[n - 2];
+    if (a > b) return '<span class="tr-bad">piorando</span>';
+    if (a < b) return '<span class="tr-good">melhorando</span>';
+    return '<span class="tr-eq">estável</span>';
+  }
+  function contarTurnos(marcs) {
+    var map = {};
+    marcs.forEach(function (m) {
+      var fi = m.fichas; if (!fi) return;
+      var tur = fi.turno; if (tur !== 'manha' && tur !== 'noite') return;
+      var e = map[fi.trator_id] || (map[fi.trator_id] = { manha: { n: 0, nome: '' }, noite: { n: 0, nome: '' } });
+      e[tur].n++;
+      if (fi.operadores && fi.operadores.nome && !e[tur].nome) e[tur].nome = fi.operadores.nome;
+    });
+    return map;
+  }
+  function alertaDiverg(c) {
+    var a = c.manha.n, b = c.noite.n, hi = Math.max(a, b), lo = Math.min(a, b);
+    return (hi >= 3 * lo) && (hi + lo) >= 4;
+  }
+  function dvRow(nome, turno, n, max) {
+    var w = max > 0 ? Math.round(100 * n / max) : 0;
+    return '<div class="dv-row"><div class="dv-op">' + escapeHtml(nome) + '<span class="dv-tur">turno da ' + turno + '</span></div>' +
+      '<div class="dv-bar"><span style="width:' + w + '%"></span></div><div class="dv-n">' + n + '</div></div>';
+  }
+
   /* ---------- Tela: Fazenda ---------- */
   function viewFazenda(fid) {
     var f = find(state.fazendas, fid);
@@ -556,6 +823,17 @@
         '</div>';
     }
 
+    // estado "trator parado" (manutenção / sem uso) — não conta como ficha faltando
+    var par = state.parados[t.id];
+    if (par && par.parado) {
+      html += '<div class="parado-box">🛠️ <b>Trator parado</b>' + (par.desde ? ' desde ' + escapeHtml(formatBr(par.desde)) : '') +
+        (par.motivo ? ' · ' + escapeHtml(par.motivo) : '') + '. Não conta como ficha faltando.' +
+        (podeParar(t.fazenda_id) ? ' <button type="button" class="linklike btn-voltar-rodar" data-id="' + t.id + '">Voltar a rodar</button>' : '') + '</div>';
+    } else if (podeParar(t.fazenda_id)) {
+      html += '<div class="parado-acao"><button type="button" class="linklike btn-parar" data-id="' + t.id + '">Marcar trator como parado</button>' +
+        '<div id="parar-form" class="troca-form hide"></div></div>';
+    }
+
     html += '<div class="section-title">Pendências abertas (' + ps.length + ')</div>';
     if (!ps.length) {
       html += '<div class="empty"><div class="big">Nenhuma pendência aberta 👍</div><div>Este trator está em dia.</div></div>';
@@ -579,6 +857,12 @@
     html += '<div class="section-title">Manutenção — óleo</div>';
     html += bloqueoOleo(t);
 
+    var mostraTurnos = podeVerDiretoria() && t.roda_2_turnos;
+    if (mostraTurnos) {
+      html += '<div class="section-title">Comparação dos turnos</div>';
+      html += '<div id="turnos-trator"><div class="loading" style="padding:14px">Carregando…</div></div>';
+    }
+
     html += '<div class="section-title">Histórico</div>';
     html += '<div id="hist-trator"><div class="loading" style="padding:14px">Carregando histórico…</div></div>';
 
@@ -586,6 +870,8 @@
     bindCards();
     carregarHistoricoTrator(tid);
     wireOleo(t);
+    wireParado(t);
+    if (mostraTurnos) carregarTurnosTrator(t);
     var bt = document.querySelector('.btn-turnos');
     if (bt) bt.addEventListener('click', function () { trocar2Turnos(bt.getAttribute('data-id'), bt.getAttribute('data-novo') === '1'); });
     // botão "Marcar resolvido" no próprio cartão (sem abrir o detalhe)
@@ -820,6 +1106,70 @@
       if (r.error) { alerta('Não consegui excluir: ' + r.error.message); return; }
       carregarManutencao().then(function () { viewTrator(t.id); }).catch(function () { viewTrator(t.id); });
     });
+  }
+
+  /* ---------- Trator parado (manutenção / sem uso) ---------- */
+  function wireParado(t) {
+    var bp = document.querySelector('.btn-parar');
+    if (bp) bp.addEventListener('click', function () {
+      var box = document.getElementById('parar-form'); if (!box) return;
+      if (!box.classList.contains('hide')) { box.classList.add('hide'); return; }
+      box.innerHTML =
+        '<div class="conf-grid2">' +
+          '<div class="field"><label for="pa-desde">Parado desde</label><input id="pa-desde" class="inp" type="date"></div>' +
+          '<div class="field"><label for="pa-motivo">Motivo (opcional)</label><input id="pa-motivo" class="inp" type="text" placeholder="ex.: em manutenção"></div>' +
+        '</div>' +
+        '<div id="pa-msg" class="conf-msg"></div>' +
+        '<button type="button" id="pa-salvar" class="btn btn-primary">Confirmar trator parado</button>';
+      box.classList.remove('hide');
+      document.getElementById('pa-desde').value = new Date().toISOString().slice(0, 10);
+      document.getElementById('pa-salvar').addEventListener('click', function () { salvarParado(t); });
+    });
+    var bv = document.querySelector('.btn-voltar-rodar');
+    if (bv) bv.addEventListener('click', function () {
+      confirmar('Voltar a rodar?', 'O trator volta a contar para as fichas e para o painel.', 'Voltar a rodar', function () {
+        sb.from('tratores').update({ parado: false, parado_desde: null, parado_motivo: null }).eq('id', t.id).then(function (r) {
+          if (r.error) { alerta('Não consegui salvar: ' + r.error.message); return; }
+          delete state.parados[t.id]; viewTrator(t.id);
+        });
+      });
+    });
+  }
+  function salvarParado(t) {
+    var msg = document.getElementById('pa-msg');
+    var desde = val('pa-desde'), motivo = val('pa-motivo').trim();
+    if (!desde) { msgErro(msg, 'Escolha a data em que parou.'); return; }
+    var bs = document.getElementById('pa-salvar'); bs.disabled = true;
+    msg.className = 'conf-msg'; msg.textContent = 'Salvando…';
+    sb.from('tratores').update({ parado: true, parado_desde: desde, parado_motivo: motivo || null }).eq('id', t.id).then(function (r) {
+      if (r.error) { bs.disabled = false; msgErro(msg, 'Não consegui salvar: ' + r.error.message); return; }
+      state.parados[t.id] = { parado: true, desde: desde, motivo: motivo || null };
+      viewTrator(t.id);
+    });
+  }
+
+  // Comparação dos turnos na tela do trator (últimas 4 semanas)
+  function carregarTurnosTrator(t) {
+    var box = document.getElementById('turnos-trator'); if (!box) return;
+    var desde = semanasRecentes(4)[0].iniISO;
+    sb.from('marcacoes').select('fichas!inner(trator_id,turno,semana_inicio,operadores(nome))')
+      .eq('fichas.trator_id', t.id).gte('fichas.semana_inicio', desde)
+      .then(function (r) {
+        var b = document.getElementById('turnos-trator'); if (!b) return;
+        var marcs = (r && !r.error && r.data) ? r.data : [];
+        var c = contarTurnos(marcs)[t.id] || { manha: { n: 0, nome: '' }, noite: { n: 0, nome: '' } };
+        var max = Math.max(c.manha.n, c.noite.n);
+        var h = '<div class="dir-card"><div class="dir-card-sub">Problemas anotados na ficha — últimas 4 semanas. O mesmo trator, duas pessoas cuidando.</div>';
+        h += '<div class="dv-rows">' +
+          dvRow(c.manha.nome || 'Turno da manhã', 'manhã', c.manha.n, max) +
+          dvRow(c.noite.nome || 'Turno da noite', 'noite', c.noite.n, max) + '</div>';
+        if (alertaDiverg(c)) {
+          h += '<div class="dv-aviso">⚠ <b>Muita divergência entre os turnos.</b> Um anota bastante e o outro quase nada. ' +
+            'Pode ser que a máquina rode diferente em cada turno — ou que um dos dois não esteja fazendo o checklist. Confira e decide.</div>';
+        }
+        h += '</div>';
+        b.innerHTML = h;
+      });
   }
 
   function prazoTag(prazo) {
@@ -1852,6 +2202,7 @@
 
   // Enviar / Conferir
   document.getElementById('btn-enviar').addEventListener('click', function () { location.hash = '#/enviar'; });
+  document.getElementById('btn-diretoria').addEventListener('click', function () { location.hash = '#/diretoria'; });
   // Visor de foto (zoom)
   document.getElementById('zoom-close').addEventListener('click', fecharZoom);
   document.getElementById('foto-zoom').addEventListener('click', function (e) { if (e.target.id === 'foto-zoom') fecharZoom(); });
