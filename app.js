@@ -356,7 +356,12 @@
   function inicioSemana(d) { var x = new Date(d); x.setHours(0, 0, 0, 0); x.setDate(x.getDate() - x.getDay()); return x; }
   function isoDe(d) { return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()); }
   function addDiasDate(d, n) { var x = new Date(d); x.setDate(x.getDate() + n); return x; }
-  function semanaDomingoDe(iso) { if (!iso) return ''; return isoDe(inicioSemana(new Date(iso + 'T00:00:00'))); }
+  // só a parte da data (YYYY-MM-DD), mesmo que venha com hora/fuso junto do banco
+  function soData(iso) { return iso ? String(iso).slice(0, 10) : ''; }
+  function semanaDomingoDe(iso) { var d = soData(iso); if (!d) return ''; return isoDe(inicioSemana(new Date(d + 'T00:00:00'))); }
+  // a ficha pertence à semana domingo–sábado que CONTÉM o semana_inicio dela
+  // (comparação direta de texto YYYY-MM-DD, sem depender de fuso)
+  function naSemana(iso, semana) { var d = soData(iso); return !!d && d >= semana.iniISO && d < semana.fimExclISO; }
   function semanasRecentes(n) {
     var dom = inicioSemana(new Date()), out = [];
     for (var i = n - 1; i >= 0; i--) {
@@ -396,8 +401,8 @@
     if (esperado === 0) return null;
     var recebido = {};
     fichas.forEach(function (f) {
-      if (semanaDomingoDe(f.semana_inicio) !== semana.iniISO) return;
-      var ed = (f.enviada_em || '').slice(0, 10);
+      if (!naSemana(f.semana_inicio, semana)) return;
+      var ed = soData(f.enviada_em);
       if (ed && ed <= semana.tercaISO) recebido[f.trator_id + '|' + (f.turno || '')] = true;
     });
     var n = Object.keys(recebido).length;
@@ -410,10 +415,10 @@
     state.tratores.forEach(function (t) { if (!tratorParado(t.id)) esperado += t.roda_2_turnos ? 2 : 1; });
     var receb = {}, fora = {};
     fichas.forEach(function (f) {
-      if (semanaDomingoDe(f.semana_inicio) !== semana.iniISO) return;
+      if (!naSemana(f.semana_inicio, semana)) return;
       var k = f.trator_id + '|' + (f.turno || '');
       receb[k] = true;
-      var ed = (f.enviada_em || '').slice(0, 10);
+      var ed = soData(f.enviada_em);
       if (!(ed && ed <= semana.tercaISO)) fora[k] = true;
     });
     var r = Object.keys(receb).length, fr = Object.keys(fora).length, noPrazo = r - fr;
@@ -596,7 +601,7 @@
     // só compara com a semana passada se ela realmente teve fichas recebidas (nunca inventa semana)
     var semPassada = semanas[semanas.length - 2] || null;
     var temAnterior = !!(semPassada && fichas.some(function (f) {
-      return semanaDomingoDe(f.semana_inicio) === semPassada.iniISO;
+      return naSemana(f.semana_inicio, semPassada);
     }));
     function cmp(agora, antes, maisEhPior) {
       return temAnterior ? delta(agora, antes, maisEhPior) : '<span class="dl-eq">sem semana anterior para comparar</span>';
@@ -678,7 +683,7 @@
 
     // ---- fichas que não chegaram (semana atual) ----
     var recebidoSemana = {};
-    fichas.forEach(function (f) { if (semanaDomingoDe(f.semana_inicio) === atual.iniISO) recebidoSemana[f.trator_id] = true; });
+    fichas.forEach(function (f) { if (naSemana(f.semana_inicio, atual)) recebidoSemana[f.trator_id] = true; });
     var faltam = {};
     state.tratores.forEach(function (t) { if (tratorParado(t.id)) return; if (!recebidoSemana[t.id]) faltam[t.fazenda_id] = (faltam[t.fazenda_id] || 0) + 1; });
     var fazFaltam = Object.keys(faltam);
