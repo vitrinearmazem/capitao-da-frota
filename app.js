@@ -489,8 +489,13 @@
         lista.forEach(function (p) { html += pendRow(p); });
       });
     }
+
+    html += '<div class="section-title">Histórico</div>';
+    html += '<div id="hist-trator"><div class="loading" style="padding:14px">Carregando histórico…</div></div>';
+
     el.view.innerHTML = html;
     bindCards();
+    carregarHistoricoTrator(tid);
     var bt = document.querySelector('.btn-turnos');
     if (bt) bt.addEventListener('click', function () { trocar2Turnos(bt.getAttribute('data-id'), bt.getAttribute('data-novo') === '1'); });
     // botão "Marcar resolvido" no próprio cartão (sem abrir o detalhe)
@@ -505,6 +510,84 @@
           function () { resolverPendencia(id); });
       });
     });
+  }
+
+  // Histórico do trator: fichas recebidas + pendências resolvidas (só leitura)
+  function carregarHistoricoTrator(tid) {
+    if (!document.getElementById('hist-trator')) return;
+    Promise.all([
+      sb.from('fichas')
+        .select('id,semana_inicio,turno,tipo_ficha,horimetro,horimetro_2,foto_path,enviada_em,operadores(nome)')
+        .eq('trator_id', tid).order('semana_inicio', { ascending: false }).order('enviada_em', { ascending: false }),
+      sb.from('pendencias')
+        .select('id,aberta_em,resolvida_em,observacao,tipo,gravidade_base,itens(descricao,codigo),profiles(nome)')
+        .eq('trator_id', tid).eq('status', 'resolvida').order('resolvida_em', { ascending: false })
+    ]).then(function (res) {
+      var box = document.getElementById('hist-trator'); if (!box) return;
+      var fichas = (res[0] && res[0].data) || [];
+      var resolvidas = (res[1] && res[1].data) || [];
+      var h = '';
+
+      h += '<div class="hist-sub">Fichas recebidas (' + fichas.length + ')</div>';
+      if (!fichas.length) {
+        h += '<div class="hist-empty">Nenhuma ficha recebida ainda.</div>';
+      } else {
+        h += '<div class="hist-fichas">' + fichas.map(function (fi, i) {
+          var tur = { manha: 'manhã', noite: 'noite', unico: 'turno único' }[fi.turno] || fi.turno || '';
+          var op = (fi.operadores && fi.operadores.nome) ? fi.operadores.nome : 'Operador não identificado';
+          var tipo = fi.tipo_ficha === 'quinzenal' ? 'Quinzenal' : 'Diária';
+          var hor = '';
+          if (fi.horimetro != null) hor = 'Horímetro: ' + formatHoras(fi.horimetro);
+          if (fi.horimetro_2 != null) hor += (hor ? ' · ' : 'Horímetro: ') + formatHoras(fi.horimetro_2);
+          return '<div class="hist-ficha">' +
+            '<div class="hf-thumb' + (fi.foto_path ? ' foto-click' : '') + '" id="hf-' + i + '"><div class="ph">📷</div></div>' +
+            '<div class="hf-info">' +
+              '<div class="hf-top"><b>Semana de ' + escapeHtml(formatBr(fi.semana_inicio) || '—') + '</b> <span class="tag">' + tipo + '</span></div>' +
+              '<div class="hf-meta">' + escapeHtml(op) + (tur ? ' · ' + tur : '') + '</div>' +
+              (hor ? '<div class="hf-meta">' + escapeHtml(hor) + '</div>' : '') +
+            '</div></div>';
+        }).join('') + '</div>';
+      }
+
+      h += '<div class="hist-sub">Pendências resolvidas (' + resolvidas.length + ')</div>';
+      if (!resolvidas.length) {
+        h += '<div class="hist-empty">Nenhuma pendência resolvida ainda.</div>';
+      } else {
+        h += '<div class="hist-res">' + resolvidas.map(function (p) {
+          var it = p.itens || {};
+          var titulo = (it.codigo === 'GERAL') ? (p.observacao || 'Problema geral') : (it.descricao || '(item)');
+          var quem = (p.profiles && p.profiles.nome) ? p.profiles.nome : '';
+          return '<div class="hist-res-item">' +
+            '<div class="hr-desc">✓ ' + escapeHtml(titulo) + '</div>' +
+            '<div class="hr-meta">Aberta em ' + escapeHtml(formatBr(p.aberta_em) || '—') +
+              ' · resolvida em ' + escapeHtml(formatBr(p.resolvida_em) || '—') +
+              (quem ? ' · por ' + escapeHtml(quem) : '') + '</div>' +
+          '</div>';
+        }).join('') + '</div>';
+      }
+
+      box.innerHTML = h;
+
+      fichas.forEach(function (fi, i) {
+        if (!fi.foto_path) return;
+        sb.storage.from('fichas').createSignedUrl(fi.foto_path, 3600).then(function (s) {
+          var url = (s && s.data) ? s.data.signedUrl : '';
+          var t = document.getElementById('hf-' + i); if (!t || !url) return;
+          var ph = t.querySelector('.ph');
+          if (ph) { ph.style.backgroundImage = 'url(' + url + ')'; ph.classList.add('has'); ph.textContent = ''; }
+          t.addEventListener('click', function () { abrirZoom(url); });
+        });
+      });
+    }).catch(function () {
+      var b = document.getElementById('hist-trator');
+      if (b) b.innerHTML = '<div class="hist-empty">Não consegui carregar o histórico.</div>';
+    });
+  }
+
+  function formatHoras(n) {
+    if (n == null) return '';
+    var s = String(n).replace('.', ',');
+    return s + ' h';
   }
 
   function prazoTag(prazo) {
