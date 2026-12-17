@@ -38,6 +38,10 @@
       <button type="button" id="btn-forgot" class="btn btn-ghost" style="width:100%;margin-top:10px">Esqueci minha senha</button>
       <button type="button" id="btn-voltar" class="btn btn-ghost hide" style="width:100%;margin-top:10px">Voltar ao login</button>
       <button type="button" id="btn-install-login" class="btn btn-install hide" style="width:100%;margin-top:10px">⬇️ Instalar o Capitão da Frota</button>
+      <div id="install-help-login" class="install-help hide">
+        <b>Android (Chrome):</b> toque nos <b>3 pontinhos (⋮)</b> no canto da tela e escolha <b>“Instalar app”</b> (ou “Adicionar à tela inicial”).<br>
+        <b>iPhone (Safari):</b> toque em <b>Compartilhar</b> e depois em <b>“Adicionar à Tela de Início”</b>.
+      </div>
       <div id="login-msg" class="msg"></div>
       <div class="login-rodape"><img src="rodape-armazem.png" alt="by Armazém do Agro"></div>
     </form>
@@ -51,13 +55,16 @@
       <div class="spacer"></div>
       <div id="top-who" class="who"></div>
       <button id="btn-enviar" class="btn btn-ghost" style="padding:8px 12px" title="Enviar ficha">📷<span class="btn-label"> Enviar ficha</span></button>
-      <button id="btn-conferir" class="btn btn-ghost" style="padding:8px 12px" title="Conferir fichas">✅<span class="btn-label"> Conferir</span></button>
       <button id="btn-config" class="btn btn-ghost" style="padding:8px 12px" title="Configurações">⚙<span class="btn-label"> Configurações</span></button>
       <button id="btn-sair" class="btn btn-ghost" style="padding:8px 12px">Sair</button>
     </div>
     <div id="install-bar" class="install-bar hide">
       <span>Instale o app para abrir direto do celular.</span>
       <button type="button" id="btn-install-app" class="btn btn-install">⬇️ Instalar o Capitão da Frota</button>
+    </div>
+    <div id="install-help-app" class="install-help hide">
+      <b>Android (Chrome):</b> toque nos <b>3 pontinhos (⋮)</b> no canto da tela e escolha <b>“Instalar app”</b> (ou “Adicionar à tela inicial”).<br>
+      <b>iPhone (Safari):</b> toque em <b>Compartilhar</b> e depois em <b>“Adicionar à Tela de Início”</b>.
     </div>
     <div class="container">
       <div id="view"></div>
@@ -92,7 +99,8 @@
         navigator.serviceWorker.register('service-worker.js').catch(function () { });
       });
     }
-    // Instalação do app (PWA): captura o convite do Chrome e mostra o botão.
+    // Instalação do app (PWA): usa o convite do Chrome quando ele aparece;
+    // se não aparecer, mostra o botão mesmo assim com instruções manuais.
     (function () {
       var dp = null;
       function standalone() {
@@ -101,23 +109,36 @@
       function botoes() {
         return ['btn-install-login', 'btn-install-app'].map(function (id) { return document.getElementById(id); }).filter(Boolean);
       }
+      function ajudas() {
+        return ['install-help-login', 'install-help-app'].map(function (id) { return document.getElementById(id); }).filter(Boolean);
+      }
       function mostrar(v) {
         if (v && standalone()) v = false;
         var loginBtn = document.getElementById('btn-install-login');
         var bar = document.getElementById('install-bar');
         if (loginBtn) loginBtn.classList.toggle('hide', !v);
         if (bar) bar.classList.toggle('hide', !v);
+        if (!v) ajudas().forEach(function (h) { h.classList.add('hide'); });
       }
       window.addEventListener('beforeinstallprompt', function (e) {
         e.preventDefault(); dp = e; mostrar(true);
       });
       function instalar() {
-        if (!dp) return;
-        dp.prompt();
-        dp.userChoice.then(function () { dp = null; mostrar(false); });
+        if (dp) {
+          dp.prompt();
+          dp.userChoice.then(function () { dp = null; mostrar(false); });
+          return;
+        }
+        // Chrome não ofereceu a instalação automática: mostra o passo a passo manual.
+        ajudas().forEach(function (h) { h.classList.toggle('hide'); });
       }
       botoes().forEach(function (b) { b.addEventListener('click', instalar); });
       window.addEventListener('appinstalled', function () { dp = null; mostrar(false); });
+      // Se depois de alguns segundos o Chrome não tiver oferecido o convite,
+      // mostramos o botão assim mesmo (com o passo a passo manual ao tocar).
+      window.addEventListener('load', function () {
+        setTimeout(function () { if (!dp && !standalone()) mostrar(true); }, 2500);
+      });
     })();
   </script>
 </body>

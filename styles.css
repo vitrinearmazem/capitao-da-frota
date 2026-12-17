@@ -172,6 +172,13 @@ a{color:inherit}
 .meta-duv{color:#FFC65A}
 .kpi.duvida .value{color:var(--medio)}
 .duv-note{background:rgba(255,176,32,.1);border:1px solid rgba(255,176,32,.32);border-radius:11px;padding:11px 14px;font-size:13.5px;line-height:1.45;margin:0 0 6px}
+.kpi.conferir .value{color:var(--accent)}
+.card-conf{margin-top:12px;padding:9px 12px;border-radius:9px;background:rgba(91,141,214,.14);border:1px solid rgba(91,141,214,.34);color:#AFC7EE;font-size:13px;font-weight:600;cursor:pointer}
+.card-conf:hover{background:rgba(91,141,214,.22)}
+.conf-note{display:flex;align-items:center;gap:8px;flex-wrap:wrap;background:rgba(91,141,214,.12);border:1px solid rgba(91,141,214,.34);border-radius:11px;padding:11px 14px;font-size:14px;color:#CFE0F5;margin:0 0 6px;cursor:pointer}
+.conf-note:hover{background:rgba(91,141,214,.2)}
+.conf-note-cta{margin-left:auto;color:var(--accent);font-weight:700;white-space:nowrap}
+.install-help{max-width:520px;margin:10px auto 0;background:var(--surface-2);border:1px solid var(--line);border-radius:11px;padding:12px 14px;font-size:13px;line-height:1.5;color:var(--ink-dim)}
 .det-tags{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:12px}
 .foto-click{cursor:pointer}
 .foto .ph.has{background-size:cover;background-position:center;border-style:solid;color:transparent}

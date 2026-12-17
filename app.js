@@ -14,6 +14,7 @@
     pendencias: [],      // abertas, já com item+trator+fazenda
     itens: [],           // a régua do cliente (109 itens) [{id,codigo,descricao,categoria,gravidade,prazo_dias,numero_ficha}]
     implementos: [],     // [{id,fazenda_id,numero,tipo,descricao,ativo}]
+    envios: [],          // fichas aguardando conferência [{id,fazenda_id}]
     operadores: null,    // carregado sob demanda em Configurações
     usuarios: null       // carregado sob demanda em Configurações
   };
@@ -168,7 +169,8 @@
         sb.from('itens')
           .select('id,codigo,descricao,categoria,gravidade,prazo_dias,numero_ficha')
           .order('categoria').order('numero_ficha'),
-        sb.from('implementos').select('id,fazenda_id,numero,tipo,descricao,ativo').eq('ativo', true).order('numero')
+        sb.from('implementos').select('id,fazenda_id,numero,tipo,descricao,ativo').eq('ativo', true).order('numero'),
+        sb.from('envios').select('id,fazenda_id').eq('status', 'pendente')
       ]);
     }).then(function (res) {
       state.clienteNome = res[0].data ? res[0].data.nome : '';
@@ -178,6 +180,7 @@
       state.pendencias = res[3].data || [];
       state.itens = res[4].data || [];
       state.implementos = (res[5] && res[5].data) || [];
+      state.envios = (res[6] && res[6].data) || [];
     });
   }
 
@@ -266,6 +269,11 @@
     return { total: ps.length, g: g, m: m, l: l, atras: atras, graveAtras: graveAtras, duvidas: duv, pior: pior, estado: estado, label: label };
   }
 
+  // quantas fichas estão aguardando conferência (de uma fazenda, ou de todas)
+  function fichasConferir(fid) {
+    return state.envios.filter(function (e) { return fid ? e.fazenda_id === fid : true; }).length;
+  }
+
   function pesoEstado(e) { return { critico: 0, atencao: 1, emdia: 2, ok: 3 }[e]; }
 
   /* ---------- Roteador ---------- */
@@ -274,7 +282,10 @@
   function roteador() {
     var h = location.hash || '#/painel';
     var parts = h.replace('#/', '').split('/');
-    if (parts[0] === 'fazenda' && parts[1]) return viewFazenda(parts[1]);
+    if (parts[0] === 'fazenda' && parts[1]) {
+      if (parts[2] === 'conferir') return viewConferir(parts[1]);
+      return viewFazenda(parts[1]);
+    }
     if (parts[0] === 'trator' && parts[1]) return viewTrator(parts[1]);
     if (parts[0] === 'pendencia' && parts[1]) return viewPendencia(parts[1]);
     if (parts[0] === 'enviar') return viewEnviar();
@@ -295,8 +306,10 @@
     var totalAtras = state.pendencias.filter(function (p) { var d = diasRestantes(p.prazo); return d !== null && d < 0; }).length;
     var totalDuvidas = state.pendencias.filter(function (p) { return p.tipo === 'duvida'; }).length;
 
+    var totalConferir = fichasConferir(null);
+
     var resumos = state.fazendas.map(function (f) {
-      var r = resumoFazenda(f.id); r.id = f.id; r.nome = f.nome; return r;
+      var r = resumoFazenda(f.id); r.id = f.id; r.nome = f.nome; r.conferir = fichasConferir(f.id); return r;
     }).sort(function (a, b) {
       if (pesoEstado(a.estado) !== pesoEstado(b.estado)) return pesoEstado(a.estado) - pesoEstado(b.estado);
       if (b.g !== a.g) return b.g - a.g;
@@ -312,6 +325,7 @@
       kpi('Graves', totalGraves, 'grave', 'prazo de 2 dias') +
       kpi('Atrasadas', totalAtras, 'atraso', 'passaram do prazo') +
       kpi('Dúvidas a confirmar', totalDuvidas, 'duvida', 'conferir na ficha') +
+      kpi('Fichas a conferir', totalConferir, 'conferir', 'fotos aguardando') +
       kpi('Fazendas críticas', fazCriticas, '', 'de ' + state.fazendas.length + ' fazendas') +
       '</div>';
 
@@ -345,6 +359,8 @@
       '<div class="sev-row">' +
         sevBox('g', r.g, 'graves') + sevBox('m', r.m, 'médios') + sevBox('l', r.l, 'leves') +
       '</div>' +
+      (r.conferir ? '<div class="card-conf" data-go="#/fazenda/' + r.id + '/conferir">📷 ' +
+        r.conferir + (r.conferir === 1 ? ' ficha para conferir' : ' fichas para conferir') + ' ›</div>' : '') +
       '<div class="card-foot"><span>' + (r.atras ? r.atras + (r.atras === 1 ? ' atrasada' : ' atrasadas') : 'Nenhuma atrasada') + '</span>' +
         prazoResumo(r.pior) + '</div>' +
       '</div>';
@@ -380,6 +396,11 @@
       pill(r.estado, r.label) + '</div>';
     if (r.duvidas) {
       html += '<div class="duv-note">⚠️ <b>' + r.duvidas + (r.duvidas === 1 ? ' dúvida' : ' dúvidas') + '</b> para confirmar (um “X” sem observação que pode ser “não feito”). Confira na ficha e troque para defeito ou não feito.</div>';
+    }
+    var nConf = fichasConferir(fid);
+    if (nConf) {
+      html += '<div class="conf-note" data-go="#/fazenda/' + fid + '/conferir">📷 <b>' +
+        nConf + (nConf === 1 ? ' ficha' : ' fichas') + '</b> para conferir nesta fazenda <span class="conf-note-cta">Abrir fila ›</span></div>';
     }
     html += '<div class="section-title">Tratores (' + trats.length + ')</div>';
     if (!trats.length) {
@@ -1036,12 +1057,17 @@
   }
 
   /* ---------- Etapa 3: Fila de conferência ---------- */
-  function viewConferir() {
-    var html = crumb([['#/painel', 'Painel'], [null, 'Conferir fichas']]);
-    html += '<div class="section-title">Fichas aguardando conferência</div>';
+  function viewConferir(fid) {
+    var faz = fid ? find(state.fazendas, fid) : null;
+    var html = faz
+      ? crumb([['#/painel', 'Painel'], ['#/fazenda/' + fid, faz.nome], [null, 'Conferir fichas']])
+      : crumb([['#/painel', 'Painel'], [null, 'Conferir fichas']]);
+    html += '<div class="section-title">Fichas aguardando conferência' + (faz ? ' · ' + escapeHtml(faz.nome) : '') + '</div>';
     html += '<div id="conf-list"><div class="loading" style="padding:18px">Carregando…</div></div>';
     el.view.innerHTML = html;
-    sb.from('envios').select('id,fazenda_id,foto_path,enviado_em,status').eq('status', 'pendente').order('enviado_em', { ascending: true })
+    var q = sb.from('envios').select('id,fazenda_id,foto_path,enviado_em,status').eq('status', 'pendente');
+    if (fid) q = q.eq('fazenda_id', fid);
+    q.order('enviado_em', { ascending: true })
       .then(function (r) {
         var box = document.getElementById('conf-list'); if (!box) return;
         if (r.error) { box.innerHTML = '<div class="empty"><div class="big">Não consegui carregar a fila.</div><div>' + escapeHtml(r.error.message) + '</div></div>'; return; }
@@ -1354,7 +1380,8 @@
             }
             processarPendencias(r.data.id, trator, impl1Id, impl2Id, coletarProblemas(), function () {
               sb.from('envios').update({ status: 'conferido', ficha_id: r.data.id }).eq('id', ev.id).then(function () {
-                carregarTudo().then(function () { location.hash = '#/conferir'; }).catch(function () { location.hash = '#/conferir'; });
+                var volta = '#/fazenda/' + ev.fazenda_id + '/conferir';
+                carregarTudo().then(function () { location.hash = volta; }).catch(function () { location.hash = volta; });
               });
             });
           });
@@ -1418,7 +1445,8 @@
     confirmar('Descartar esta ficha?', 'A foto continua guardada; nada é apagado. Motivo: ' + motivo + '.', 'Descartar', function () {
       sb.from('envios').update({ status: 'descartado', motivo_descarte: motivo }).eq('id', ev.id).then(function (r) {
         if (r.error) { alerta('Não consegui descartar: ' + r.error.message); return; }
-        location.hash = '#/conferir';
+        state.envios = state.envios.filter(function (e) { return e.id !== ev.id; });
+        location.hash = '#/fazenda/' + ev.fazenda_id + '/conferir';
       });
     });
   }
@@ -1458,7 +1486,7 @@
   }
   function bindCards() {
     Array.prototype.forEach.call(document.querySelectorAll('[data-go]'), function (c) {
-      c.addEventListener('click', function () { location.hash = c.getAttribute('data-go'); });
+      c.addEventListener('click', function (e) { e.stopPropagation(); location.hash = c.getAttribute('data-go'); });
     });
   }
   function find(arr, id) { for (var i = 0; i < arr.length; i++) if (arr[i].id === id) return arr[i]; return null; }
@@ -1471,7 +1499,6 @@
 
   // Enviar / Conferir
   document.getElementById('btn-enviar').addEventListener('click', function () { location.hash = '#/enviar'; });
-  document.getElementById('btn-conferir').addEventListener('click', function () { location.hash = '#/conferir'; });
   // Visor de foto (zoom)
   document.getElementById('zoom-close').addEventListener('click', fecharZoom);
   document.getElementById('foto-zoom').addEventListener('click', function (e) { if (e.target.id === 'foto-zoom') fecharZoom(); });
