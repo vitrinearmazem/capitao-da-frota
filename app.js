@@ -1964,35 +1964,76 @@
     var files = Array.prototype.slice.call(e.target.files || []);
     if (!files.length) return;
     var status = document.getElementById('env-status');
-    var ok = 0, i = 0;
+    var ok = 0, i = 0, avisos = [];
+    function fim() {
+      var partes = [];
+      if (ok) partes.push(ok + (ok === 1 ? ' ficha enviada' : ' fichas enviadas') + ' — já ' + (ok === 1 ? 'está' : 'estão') + ' na <a href="#/conferir">fila de conferência</a>.');
+      if (avisos.length) partes.push('<div class="send-dup">' + avisos.join('<br>') + '</div>');
+      status.className = 'send-status' + (ok ? ' ok' : (avisos.length ? ' err' : ''));
+      status.innerHTML = partes.join(' ') || 'Nada para enviar.';
+      e.target.value = '';
+    }
     function next() {
-      if (i >= files.length) {
-        status.className = 'send-status ok';
-        status.innerHTML = ok + (ok === 1 ? ' ficha enviada' : ' fichas enviadas') + '! Já ' +
-          (ok === 1 ? 'está' : 'estão') + ' na <a href="#/conferir">fila de conferência</a>.';
-        e.target.value = '';
-        return;
-      }
+      if (i >= files.length) { fim(); return; }
       status.className = 'send-status';
-      status.textContent = 'Enviando ' + (i + 1) + ' de ' + files.length + '…';
-      resizeImage(files[i], 1600, 0.7).then(function (blob) {
-        var path = state.profile.cliente_id + '/' + fazId + '/' + Date.now() + '_' + Math.random().toString(36).slice(2, 8) + '.jpg';
-        return sb.storage.from('fichas').upload(path, blob, { contentType: 'image/jpeg', upsert: false }).then(function (up) {
-          if (up.error) throw up.error;
-          return sb.from('envios').insert({
-            cliente_id: state.profile.cliente_id, fazenda_id: fazId, foto_path: path,
-            enviado_por: state.profile.id, status: 'pendente'
+      status.textContent = 'Conferindo e enviando ' + (i + 1) + ' de ' + files.length + '…';
+      var file = files[i];
+      file.arrayBuffer().then(sha256Hex).then(function (hash) {
+        return checarFotoDuplicada(hash).then(function (dupMsg) {
+          if (dupMsg) { avisos.push('⚠ ' + dupMsg + ' (não reenviei)'); i++; next(); return; }
+          return resizeImage(file, 1600, 0.7).then(function (blob) {
+            var path = state.profile.cliente_id + '/' + fazId + '/' + Date.now() + '_' + Math.random().toString(36).slice(2, 8) + '.jpg';
+            return sb.storage.from('fichas').upload(path, blob, { contentType: 'image/jpeg', upsert: false }).then(function (up) {
+              if (up.error) throw up.error;
+              return sb.from('envios').insert({
+                cliente_id: state.profile.cliente_id, fazenda_id: fazId, foto_path: path,
+                foto_hash: hash, enviado_por: state.profile.id, status: 'pendente'
+              });
+            });
+          }).then(function (ins) {
+            if (ins && ins.error) throw ins.error;
+            ok++; i++; next();
           });
         });
-      }).then(function (ins) {
-        if (ins && ins.error) throw ins.error;
-        ok++; i++; next();
       }).catch(function (err) {
         status.className = 'send-status err';
-        status.textContent = 'Erro ao enviar a foto ' + (i + 1) + ': ' + (err.message || err) + '. Confira o preparo do Storage e tente de novo.';
+        status.textContent = 'Erro ao enviar a foto ' + (i + 1) + ': ' + (err.message || err) + '. Tente de novo.';
       });
     }
     next();
+  }
+
+  // SHA-256 do conteúdo (hex), usado para reconhecer foto idêntica
+  function hexByte(n) { return (n < 16 ? '0' : '') + n.toString(16); }
+  function sha256Hex(buf) {
+    return crypto.subtle.digest('SHA-256', buf).then(function (h) {
+      var b = new Uint8Array(h), s = '';
+      for (var k = 0; k < b.length; k++) s += hexByte(b[k]);
+      return s;
+    });
+  }
+  // devolve uma mensagem se a foto (mesmo hash) já existir; senão null.
+  // Resiliente: se a coluna foto_hash ainda não existir (016 não rodada), não bloqueia.
+  function checarFotoDuplicada(hash) {
+    if (!hash) return Promise.resolve(null);
+    return Promise.all([
+      sb.from('envios').select('fazenda_id,enviado_em,status').eq('foto_hash', hash).limit(1),
+      sb.from('fichas').select('enviada_em,semana_inicio,tratores(fazenda_id)').eq('foto_hash', hash).limit(1)
+    ]).then(function (res) {
+      var e = res[0], f = res[1];
+      if ((e && e.error) || (f && f.error)) { console.warn('Foto duplicada: checagem indisponível', (e && e.error) || (f && f.error)); return null; }
+      if (e.data && e.data[0]) {
+        var ev = e.data[0];
+        return 'Esta foto já foi enviada em ' + formatBrDataHora(ev.enviado_em) + ' (' + nomeFaz(ev.fazenda_id) + ', aguardando conferência).';
+      }
+      if (f.data && f.data[0]) {
+        var fi = f.data[0];
+        var fid = fi.tratores && fi.tratores.fazenda_id;
+        var quando = fi.enviada_em ? formatBrDataHora(fi.enviada_em) : formatBr(fi.semana_inicio);
+        return 'Esta foto já foi enviada em ' + quando + ' (' + nomeFaz(fid) + ', já lançada).';
+      }
+      return null;
+    }).catch(function (err) { console.warn('Foto duplicada: checagem falhou', err); return null; });
   }
 
   function resizeImage(file, maxDim, quality) {
@@ -2063,7 +2104,7 @@
       ? sb.from('operadores').select('id,nome,fazenda_id,ativo').order('nome').then(function (r) { state.operadores = r.data || []; })
       : Promise.resolve();
     prep.then(function () {
-      return sb.from('envios').select('id,fazenda_id,foto_path,enviado_em,status').eq('id', id).single();
+      return sb.from('envios').select('id,fazenda_id,foto_path,foto_hash,enviado_em,status').eq('id', id).single();
     }).then(function (r) {
       var box = document.getElementById('conf-detail'); if (!box) return;
       if (r.error || !r.data) { box.innerHTML = '<div class="empty"><div class="big">Ficha não encontrada.</div></div>'; return; }
@@ -2326,7 +2367,7 @@
             semana_inicio: semana, turno: turno,
             implemento_id: impl1Id, implemento_2_id: impl2Id,
             tipo_ficha: tipoFicha, horimetro: hor1, horimetro_2: hor2,
-            foto_path: ev.foto_path, enviada_por: state.profile.id, status: 'conferida'
+            foto_path: ev.foto_path, foto_hash: ev.foto_hash || null, enviada_por: state.profile.id, status: 'conferida'
           };
           sb.from('fichas').insert(ficha).select('id').single().then(function (r) {
             if (r.error) {
