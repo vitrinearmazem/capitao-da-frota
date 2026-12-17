@@ -3,12 +3,12 @@
    e usa o cache só como reserva quando está offline. Dados do Supabase nunca são
    cacheados (são de outra origem). */
 
-var CACHE = 'capitao-da-frota-v12';
+var CACHE = 'capitao-da-frota-v13';
 var APP_SHELL = [
   './',
   './index.html',
-  './styles.css?v=20261217i',
-  './app.js?v=20261217i',
+  './styles.css?v=20261217j',
+  './app.js?v=20261217j',
   './config.js',
   './manifest.webmanifest',
   './icon-192.png',

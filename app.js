@@ -2361,9 +2361,20 @@
     }
     return null;
   }
+  // categoria do cadastro a partir da sigla do código (PV -> pulverizador, RC -> rocadeira…)
+  function categoriaDaSigla(sigla) {
+    if (!sigla) return null;
+    var s = String(sigla).trim().toUpperCase();
+    for (var i = 0; i < state.itens.length; i++) {
+      var code = String(state.itens[i].codigo).toUpperCase();
+      var pref = code.replace(/[0-9].*$/, '');
+      if (pref && pref === s) return state.itens[i].categoria;
+    }
+    return null;
+  }
   // casa o item lido: 1º pelo código do cadastro (TR04, PV19); como reserva, se vier só o
-  // número impresso, casa por numero_ficha (preferindo a seção do trator quando há empate).
-  function acharItemLeitura(it) {
+  // número impresso, casa por numero_ficha (prefere trator; depois a seção do implemento lida).
+  function acharItemLeitura(it, secaoCat) {
     var porCodigo = acharItem(it && it.codigo);
     if (porCodigo) return porCodigo;
     var raw = (it && it.codigo != null) ? String(it.codigo).trim() : '';
@@ -2376,7 +2387,9 @@
     if (!cand.length) return null;
     if (cand.length === 1) return cand[0];
     var trat = cand.filter(function (x) { return x.categoria === 'trator'; });
-    return trat.length ? trat[0] : cand[0];
+    if (trat.length) return trat[0];
+    if (secaoCat) { var s = cand.filter(function (x) { return x.categoria === secaoCat; }); if (s.length) return s[0]; }
+    return cand[0];
   }
   function setRadio(name, valor) {
     var e = document.querySelector('input[name="' + name + '"][value="' + valor + '"]');
@@ -2432,6 +2445,11 @@
       if (sel && achado) { sel.value = achado.id; }
       else if (imp.numero) { avisos.push('implemento "<b>' + escapeHtml(imp.numero) + '</b>" não está no cadastro — escolha na lista'); }
     });
+    // seção do implemento lida pelo título impresso da folha (ex.: PULVERIZADOR = PV)
+    var secaoCat = categoriaDaSigla(d.secao_implemento);
+    if (!imps.length && d.secao_implemento) {
+      avisos.push('implemento em branco — a folha é de <b>' + escapeHtml(catNome(secaoCat) || String(d.secao_implemento)) + '</b>; escolha qual');
+    }
 
     document.getElementById('conf-probs').innerHTML = '';
     confProxN = 0;
@@ -2446,12 +2464,12 @@
       // item em branco SEM observação = "não verificado" (só informativo, não vira pendência)
       if (!alerta && !obs) {
         if (m === 'branco' || !m) {
-          var inv = acharItemLeitura(it);
+          var inv = acharItemLeitura(it, secaoCat);
           naoVerificados.push(inv ? inv.codigo : (it.codigo || it.descricao || '?'));
         }
         return;
       }
-      var item = acharItemLeitura(it);
+      var item = acharItemLeitura(it, secaoCat);
       if (!item) {
         if (obs) naoCasados.push((it.codigo ? (it.codigo + ': ') : '') + obs);
         else if (it.descricao) naoCasados.push(it.descricao + ' (' + (m || '?') + ')');
