@@ -116,6 +116,22 @@ a{color:inherit}
 .filtro-chip.on{background:var(--accent);border-color:var(--accent);color:#07131f;font-weight:600}
 .filtro-faz{max-width:230px}
 .pend-local{font-size:12.5px;color:var(--ink-dim);margin-bottom:5px;font-weight:600;overflow-wrap:anywhere}
+.casc-tools{display:flex;justify-content:flex-end;margin:0 0 10px}
+.casc-faz{margin-bottom:14px}
+.casc-fh{display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 10px;cursor:pointer;background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:12px 14px;user-select:none}
+.casc-fh:hover{border-color:var(--accent)}
+.casc-fname{font-family:'Anton',sans-serif;letter-spacing:.5px;font-size:17px}
+.casc-fmeta{color:var(--ink-dim);font-size:13px}
+.casc-fb{padding:10px 0 2px 6px}
+.casc-trat{margin:0 0 8px}
+.casc-th{display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 8px;cursor:pointer;padding:8px 10px;border-left:3px solid var(--line);user-select:none}
+.casc-th:hover{background:rgba(255,255,255,.03)}
+.casc-tname{font-weight:700;font-size:14.5px}
+.casc-tmeta{color:var(--ink-dim);font-size:12.5px}
+.casc-tb{padding:8px 0 2px 12px}
+.casc-caret{color:var(--ink-faint);font-size:12px;width:12px;display:inline-block}
+.casc-g{color:var(--grave)}
+.casc-a{color:var(--medio)}
 
 /* ---------- FARM / LIST CARDS ---------- */
 .cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:14px}

@@ -1330,6 +1330,20 @@
     };
     return '<div class="empty"><div class="big">' + (frases[filtro] || 'Nada por aqui.') + '</div></div>';
   }
+  function contarGrupo(lista) {
+    var g = 0, a = 0;
+    lista.forEach(function (p) {
+      if (p.gravidade_base === 'grave') g++;
+      var d = diasRestantes(p.prazo); if (d !== null && d < 0) a++;
+    });
+    return { total: lista.length, graves: g, atrasadas: a };
+  }
+  // fazendas/tratores mais urgentes primeiro: mais atrasadas, depois mais graves
+  function ordenarGrupos(a, b) {
+    if (b.atrasadas !== a.atrasadas) return b.atrasadas - a.atrasadas;
+    if (b.graves !== a.graves) return b.graves - a.graves;
+    return b.total - a.total;
+  }
   function viewLista(filtro, fazId) {
     var titulos = { abertas: 'Pendências abertas', graves: 'Pendências graves', atrasadas: 'Pendências atrasadas', duvidas: 'Dúvidas a confirmar' };
     if (!titulos[filtro]) filtro = 'abertas';
@@ -1338,15 +1352,73 @@
     html += '<div class="section-title">' + titulos[filtro] + '</div>';
     html += barraFiltros(filtro, fazId);
     var lista = filtrarPendencias(filtro, fazId);
-    if (!lista.length) html += listaVazia(filtro);
-    else {
-      html += '<div class="pend-list">';
-      lista.forEach(function (p) { html += pendRow(p, true); });
-      html += '</div>';
+    if (!lista.length) { html += listaVazia(filtro); el.view.innerHTML = html; bindCards(); ligarFiltroFaz(); return; }
+
+    // agrupa: fazenda › trator › pendências
+    var porFaz = {};
+    lista.forEach(function (p) { (porFaz[p.fazenda_id] || (porFaz[p.fazenda_id] = [])).push(p); });
+    var fazes = Object.keys(porFaz).map(function (fid) {
+      var c = contarGrupo(porFaz[fid]); c.fid = fid; c.arr = porFaz[fid]; return c;
+    }).sort(ordenarGrupos);
+
+    if (fazes.length > 1) {
+      html += '<div class="casc-tools"><button type="button" id="btn-toggle-tudo" class="btn btn-ghost" data-exp="1">Recolher tudo</button></div>';
     }
+
+    fazes.forEach(function (fz) {
+      var porTrat = {};
+      fz.arr.forEach(function (p) { (porTrat[p.trator_id] || (porTrat[p.trator_id] = [])).push(p); });
+      var trats = Object.keys(porTrat).map(function (tid) {
+        var c = contarGrupo(porTrat[tid]); c.tid = tid; c.arr = porTrat[tid]; return c;
+      }).sort(ordenarGrupos);
+
+      var fMeta = fz.total + (fz.total === 1 ? ' pendência' : ' pendências') +
+        (fz.graves ? ' · <span class="casc-g">🔴 ' + fz.graves + (fz.graves === 1 ? ' grave' : ' graves') + '</span>' : '') +
+        (fz.atrasadas ? ' · <span class="casc-a">⏰ ' + fz.atrasadas + (fz.atrasadas === 1 ? ' atrasada' : ' atrasadas') + '</span>' : '');
+      html += '<div class="casc-faz">' +
+        '<div class="casc-fh" data-toggle="fz-' + fz.fid + '"><span class="casc-caret">▾</span>' +
+          '<span class="casc-fname">' + escapeHtml(nomeFaz(fz.fid)) + '</span>' +
+          '<span class="casc-fmeta">' + fMeta + '</span></div>' +
+        '<div class="casc-fb" id="fz-' + fz.fid + '">';
+      trats.forEach(function (tr) {
+        var t = find(state.tratores, tr.tid);
+        var nome = t ? ('Trator ' + t.numero) : 'Trator';
+        var modelo = (t && t.modelo) ? (t.modelo + ' · ') : '';
+        var tMeta = modelo + tr.total + (tr.total === 1 ? ' pendência' : ' pendências') +
+          (tr.graves ? ' · <span class="casc-g">🔴 ' + tr.graves + '</span>' : '');
+        html += '<div class="casc-trat">' +
+          '<div class="casc-th" data-toggle="tr-' + fz.fid + '-' + tr.tid + '"><span class="casc-caret">▾</span>' +
+            '<span class="casc-tname">' + escapeHtml(nome) + '</span>' +
+            '<span class="casc-tmeta">' + tMeta + '</span></div>' +
+          '<div class="casc-tb" id="tr-' + fz.fid + '-' + tr.tid + '">';
+        tr.arr.slice().sort(ordenarPends).forEach(function (p) { html += pendRow(p, false); });
+        html += '</div></div>';
+      });
+      html += '</div></div>';
+    });
+
     el.view.innerHTML = html;
     bindCards();
     bindResolver();
+    // recolher/abrir cada grupo
+    Array.prototype.forEach.call(document.querySelectorAll('.casc-fh, .casc-th'), function (h) {
+      h.addEventListener('click', function () {
+        var body = document.getElementById(h.getAttribute('data-toggle')); if (!body) return;
+        var col = body.classList.toggle('hide');
+        var car = h.querySelector('.casc-caret'); if (car) car.textContent = col ? '▸' : '▾';
+      });
+    });
+    var bt = document.getElementById('btn-toggle-tudo');
+    if (bt) bt.addEventListener('click', function () {
+      var exp = bt.getAttribute('data-exp') === '1'; // está aberto → recolher
+      Array.prototype.forEach.call(document.querySelectorAll('.casc-fb, .casc-tb'), function (b) { b.classList.toggle('hide', exp); });
+      Array.prototype.forEach.call(document.querySelectorAll('.casc-caret'), function (c) { c.textContent = exp ? '▸' : '▾'; });
+      bt.setAttribute('data-exp', exp ? '0' : '1');
+      bt.textContent = exp ? 'Abrir tudo' : 'Recolher tudo';
+    });
+    ligarFiltroFaz();
+  }
+  function ligarFiltroFaz() {
     var selF = document.getElementById('filtro-faz');
     if (selF) selF.addEventListener('change', function () {
       var f = this.getAttribute('data-filtro');
