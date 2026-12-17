@@ -469,6 +469,10 @@
     if (parts[0] === 'pendencia' && parts[1]) return viewPendencia(parts[1]);
     if (parts[0] === 'enviar') return viewEnviar();
     if (parts[0] === 'conferir') { if (parts[1]) return viewConferencia(parts[1]); return viewConferir(); }
+    if (parts[0] === 'lista') {
+      if (parts[1] === 'oleo') return viewListaOleo();
+      return viewLista(parts[1] || 'abertas', parts[2] || '');
+    }
     if (parts[0] === 'diretoria') return viewDiretoria();
     if (parts[0] === 'config') {
       if (parts[1] === 'item' && parts[2]) return viewItemGravidade(parts[2]);
@@ -503,16 +507,16 @@
     var html = '';
     html += '<div class="section-title">Visão geral</div>';
     html += '<div class="kpis">' +
-      kpi('Pendências abertas', totalAbertas, '', '') +
-      kpi('Graves', totalGraves, 'grave', 'prazo de 2 dias') +
-      kpi('Atrasadas', totalAtras, 'atraso', 'passaram do prazo') +
-      kpi('Dúvidas a confirmar', totalDuvidas, 'duvida', 'conferir na ficha') +
-      kpi('Fichas a conferir', totalConferir, 'conferir', 'fotos aguardando') +
-      kpi('Óleo a trocar', totalOleo, 'oleo', 'tratores no aviso') +
-      kpi('Fazendas críticas', fazCriticas, '', 'de ' + state.fazendas.length + ' fazendas') +
+      kpi('Pendências abertas', totalAbertas, '', 'ver todas', '#/lista/abertas') +
+      kpi('Graves', totalGraves, 'grave', 'prazo de 2 dias', '#/lista/graves') +
+      kpi('Atrasadas', totalAtras, 'atraso', 'passaram do prazo', '#/lista/atrasadas') +
+      kpi('Dúvidas a confirmar', totalDuvidas, 'duvida', 'conferir na ficha', '#/lista/duvidas') +
+      kpi('Fichas a conferir', totalConferir, 'conferir', 'fotos aguardando', '#/conferir') +
+      kpi('Óleo a trocar', totalOleo, 'oleo', 'tratores no aviso', '#/lista/oleo') +
+      kpi('Fazendas críticas', fazCriticas, '', 'de ' + state.fazendas.length + ' fazendas', 'scroll') +
       '</div>';
 
-    html += '<div class="section-title">Fazendas por urgência</div>';
+    html += '<div class="section-title" id="faz-urgencia">Fazendas por urgência</div>';
     if (!resumos.length) {
       html += '<div class="empty"><div class="big">Nenhuma fazenda cadastrada ainda.</div></div>';
     } else {
@@ -522,10 +526,20 @@
     }
     el.view.innerHTML = html;
     bindCards();
+    var kf = document.getElementById('kpi-fazendas');
+    if (kf) kf.addEventListener('click', function () {
+      var s = document.getElementById('faz-urgencia');
+      if (s && s.scrollIntoView) s.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
   }
 
-  function kpi(label, value, cls, foot) {
-    return '<div class="kpi ' + cls + '"><div class="label">' + label + '</div>' +
+  function kpi(label, value, cls, foot, go) {
+    var clicavel = !!go;
+    var dataGo = (go && go.charAt(0) === '#') ? ' data-go="' + go + '"' : '';
+    var idAttr = (go === 'scroll') ? ' id="kpi-fazendas"' : '';
+    var chev = clicavel ? '<span class="kpi-chev">›</span>' : '';
+    return '<div class="kpi ' + cls + (clicavel ? ' kpi-go' : '') + '"' + dataGo + idAttr + '>' + chev +
+      '<div class="label">' + label + '</div>' +
       '<div class="value">' + value + '</div>' +
       '<div class="foot">' + (foot || '&nbsp;') + '</div></div>';
   }
@@ -1249,16 +1263,24 @@
     return '<span class="prazo-tag ok">No prazo<small>vence em ' + d + ' dias</small></span>';
   }
 
-  // linha da pendência na tela do trator: clicável, abre o detalhe
-  function pendRow(p) {
+  // linha da pendência na tela do trator: clicável, abre o detalhe.
+  // comLocal = true mostra também a fazenda e o trator (usado nas listas gerais).
+  function pendRow(p, comLocal) {
     var c = gravClass(p.gravidade_base);
     var it = p.itens || {};
     var geral = ehGeral(it);
     var titulo = geral ? (p.observacao || 'Problema geral') : (it.descricao || '(item)');
     var obsLinha = (!geral && p.observacao) ? '<div class="pend-obs">“' + escapeHtml(p.observacao) + '”</div>' : '';
     var sub = (geral ? 'Geral' : 'Item ' + escapeHtml(it.codigo || '')) + ' · aberta em ' + formatBr(p.aberta_em);
+    var local = '';
+    if (comLocal) {
+      var trNum = (p.tratores && p.tratores.numero) ? p.tratores.numero : '';
+      local = '<div class="pend-local">📍 ' + escapeHtml(nomeFaz(p.fazenda_id)) +
+        (trNum ? ' · Trator ' + escapeHtml(trNum) : '') + '</div>';
+    }
     return '<div class="pend ' + c + '" data-go="#/pendencia/' + p.id + '">' +
       '<div class="pend-top"><div class="pend-main">' +
+        local +
         '<div class="pend-desc">' + escapeHtml(titulo) + '</div>' +
         obsLinha +
         '<div class="pend-sub">' + tipoTag(p.tipo) + escapeHtml(sub) + '</div>' +
@@ -1266,6 +1288,99 @@
       '<div class="pend-foot">' + prazoTag(p.prazo) +
         '<button class="btn btn-ghost btn-resolver" data-id="' + p.id + '">Marcar resolvido</button>' +
       '</div></div>';
+  }
+
+  /* ---------- Tela: Lista filtrada de pendências (atalhos da Visão geral) ---------- */
+  function ordenarPends(a, b) {
+    var pa = a.gravidade_base === 'grave' ? 0 : (a.gravidade_base === 'medio' ? 1 : 2);
+    var pb = b.gravidade_base === 'grave' ? 0 : (b.gravidade_base === 'medio' ? 1 : 2);
+    if (pa !== pb) return pa - pb;
+    var da = diasRestantes(a.prazo), db = diasRestantes(b.prazo);
+    if (da === null) da = 9999; if (db === null) db = 9999;
+    return da - db;
+  }
+  function filtrarPendencias(filtro, fazId) {
+    return state.pendencias.filter(function (p) {
+      if (fazId && p.fazenda_id !== fazId) return false;
+      if (filtro === 'graves') return p.gravidade_base === 'grave';
+      if (filtro === 'atrasadas') { var d = diasRestantes(p.prazo); return d !== null && d < 0; }
+      if (filtro === 'duvidas') return p.tipo === 'duvida';
+      return true; // abertas
+    }).sort(ordenarPends);
+  }
+  function barraFiltros(filtro, fazId) {
+    var abas = [['abertas', 'Todas'], ['graves', 'Graves'], ['atrasadas', 'Atrasadas'], ['duvidas', 'Dúvidas']];
+    var sufFaz = fazId ? ('/' + fazId) : '';
+    var chips = abas.map(function (a) {
+      var on = (a[0] === filtro) ? ' on' : '';
+      return '<a class="filtro-chip' + on + '" href="#/lista/' + a[0] + sufFaz + '">' + a[1] + '</a>';
+    }).join('');
+    var opts = '<option value="">Todas as fazendas</option>' + state.fazendas.map(function (f) {
+      return '<option value="' + f.id + '"' + (f.id === fazId ? ' selected' : '') + '>' + escapeHtml(f.nome) + '</option>';
+    }).join('');
+    return '<div class="lista-filtros"><div class="filtro-chips">' + chips + '</div>' +
+      '<select id="filtro-faz" class="inp filtro-faz" data-filtro="' + filtro + '">' + opts + '</select></div>';
+  }
+  function listaVazia(filtro) {
+    var frases = {
+      abertas: 'Nenhuma pendência aberta. 👍',
+      graves: 'Nenhuma pendência grave.',
+      atrasadas: 'Nenhuma pendência atrasada.',
+      duvidas: 'Nenhuma dúvida para confirmar.'
+    };
+    return '<div class="empty"><div class="big">' + (frases[filtro] || 'Nada por aqui.') + '</div></div>';
+  }
+  function viewLista(filtro, fazId) {
+    var titulos = { abertas: 'Pendências abertas', graves: 'Pendências graves', atrasadas: 'Pendências atrasadas', duvidas: 'Dúvidas a confirmar' };
+    if (!titulos[filtro]) filtro = 'abertas';
+    if (fazId && !find(state.fazendas, fazId)) fazId = '';
+    var html = crumb([['#/painel', 'Painel'], [null, titulos[filtro]]]);
+    html += '<div class="section-title">' + titulos[filtro] + '</div>';
+    html += barraFiltros(filtro, fazId);
+    var lista = filtrarPendencias(filtro, fazId);
+    if (!lista.length) html += listaVazia(filtro);
+    else {
+      html += '<div class="pend-list">';
+      lista.forEach(function (p) { html += pendRow(p, true); });
+      html += '</div>';
+    }
+    el.view.innerHTML = html;
+    bindCards();
+    bindResolver();
+    var selF = document.getElementById('filtro-faz');
+    if (selF) selF.addEventListener('change', function () {
+      var f = this.getAttribute('data-filtro');
+      location.hash = '#/lista/' + f + (this.value ? '/' + this.value : '');
+    });
+  }
+  function viewListaOleo() {
+    var trats = state.tratores.filter(function (t) { return oleoAlerta(t.id) > 0; })
+      .sort(function (a, b) { return oleoAlerta(b.id) - oleoAlerta(a.id); });
+    var html = crumb([['#/painel', 'Painel'], [null, 'Óleo a trocar']]);
+    html += '<div class="section-title">Óleo a trocar</div>';
+    if (!trats.length) {
+      html += '<div class="empty"><div class="big">Nenhum trator no aviso de óleo. 👍</div></div>';
+    } else {
+      html += '<div class="cards">';
+      trats.forEach(function (t) { html += cardTrator(t); });
+      html += '</div>';
+    }
+    el.view.innerHTML = html;
+    bindCards();
+  }
+  // liga os botões "Marcar resolvido" de uma lista; ao resolver, redesenha a rota atual
+  function bindResolver() {
+    Array.prototype.forEach.call(document.querySelectorAll('.btn-resolver'), function (b) {
+      b.addEventListener('click', function (e) {
+        e.stopPropagation();
+        var id = b.getAttribute('data-id');
+        var p = find(state.pendencias, id);
+        confirmar('Marcar como resolvido?',
+          'A pendência "' + ((p && p.itens && p.itens.descricao) || 'item') + '" sai da lista de abertas. Você consegue ver depois no histórico.',
+          'Sim, resolvido',
+          function () { resolverPendencia(id); });
+      });
+    });
   }
 
   /* ---------- Tela: Detalhe da pendência ---------- */

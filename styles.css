@@ -104,6 +104,18 @@ a{color:inherit}
 .kpi.grave .value{color:var(--grave)}
 .kpi.atraso .value{color:var(--medio)}
 .kpi .foot{font-size:12px;color:var(--ink-faint);margin-top:2px}
+.kpi-go{position:relative;cursor:pointer;transition:border-color .12s,transform .05s}
+.kpi-go:hover{border-color:var(--accent)}
+.kpi-go:active{transform:translateY(1px)}
+.kpi-chev{position:absolute;top:12px;right:14px;color:var(--ink-faint);font-size:20px;line-height:1}
+.kpi-go:hover .kpi-chev{color:var(--accent)}
+.lista-filtros{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px 14px;margin:0 0 14px}
+.filtro-chips{display:flex;flex-wrap:wrap;gap:8px}
+.filtro-chip{display:inline-block;padding:7px 14px;border-radius:999px;border:1px solid var(--line);background:var(--surface);color:var(--ink-dim);font-size:13.5px;text-decoration:none}
+.filtro-chip:hover{border-color:var(--accent)}
+.filtro-chip.on{background:var(--accent);border-color:var(--accent);color:#07131f;font-weight:600}
+.filtro-faz{max-width:230px}
+.pend-local{font-size:12.5px;color:var(--ink-dim);margin-bottom:5px;font-weight:600;overflow-wrap:anywhere}
 
 /* ---------- FARM / LIST CARDS ---------- */
 .cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:14px}
