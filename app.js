@@ -360,8 +360,9 @@
   function semanasRecentes(n) {
     var dom = inicioSemana(new Date()), out = [];
     for (var i = n - 1; i >= 0; i--) {
-      var ini = addDiasDate(dom, -7 * i), fimExcl = addDiasDate(ini, 7), seg = addDiasDate(ini, 1);
-      out.push({ iniISO: isoDe(ini), segISO: isoDe(seg), fimExclISO: isoDe(fimExcl), tercaISO: isoDe(addDiasDate(fimExcl, 2)), label: pad2(seg.getDate()) + '/' + pad2(seg.getMonth() + 1) });
+      var ini = addDiasDate(dom, -7 * i), fimExcl = addDiasDate(ini, 7);
+      // rótulo = DOMINGO (1º dia da semana, regra do Vitor); a semana vai de domingo a sábado
+      out.push({ iniISO: isoDe(ini), fimExclISO: isoDe(fimExcl), tercaISO: isoDe(addDiasDate(fimExcl, 2)), label: pad2(ini.getDate()) + '/' + pad2(ini.getMonth() + 1) });
     }
     return out;
   }
@@ -401,6 +402,22 @@
     });
     var n = Object.keys(recebido).length;
     return Math.round(100 * Math.min(n, esperado) / esperado);
+  }
+  // detalhe de uma semana: esperadas, recebidas (qualquer data) e quantas chegaram FORA do prazo
+  // (depois da terça seguinte). % no prazo = recebidas no prazo / esperadas.
+  function detalhePrazo(semana, fichas) {
+    var esperado = 0;
+    state.tratores.forEach(function (t) { if (!tratorParado(t.id)) esperado += t.roda_2_turnos ? 2 : 1; });
+    var receb = {}, fora = {};
+    fichas.forEach(function (f) {
+      if (semanaDomingoDe(f.semana_inicio) !== semana.iniISO) return;
+      var k = f.trator_id + '|' + (f.turno || '');
+      receb[k] = true;
+      var ed = (f.enviada_em || '').slice(0, 10);
+      if (!(ed && ed <= semana.tercaISO)) fora[k] = true;
+    });
+    var r = Object.keys(receb).length, fr = Object.keys(fora).length, noPrazo = r - fr;
+    return { esperado: esperado, recebido: r, fora: fr, noPrazo: noPrazo, pct: esperado ? Math.round(100 * Math.min(noPrazo, esperado) / esperado) : null };
   }
   // situação do óleo de um tipo: sem_leitura / sem_registro / vencida / proxima / emdia
   function statusOleo(tid, tipo) {
@@ -591,13 +608,11 @@
     // % no prazo: última semana JÁ FECHADA (cuja terça seguinte já passou)
     var semCompleta = null;
     for (var i = semanas.length - 1; i >= 0; i--) { if (semanas[i].tercaISO < hojeISO) { semCompleta = semanas[i]; break; } }
-    var pctFechada = semCompleta ? percentNoPrazo(semCompleta, fichas) : null;
+    var detFechada = semCompleta ? detalhePrazo(semCompleta, fichas) : null;
+    var pctFechada = detFechada ? detFechada.pct : null;
     // semana em andamento: quantas fichas já chegaram de quantas esperadas
-    var espAtual = 0;
-    state.tratores.forEach(function (t) { if (!tratorParado(t.id)) espAtual += t.roda_2_turnos ? 2 : 1; });
-    var recAtual = {};
-    fichas.forEach(function (f) { if (semanaDomingoDe(f.semana_inicio) === atual.iniISO) recAtual[f.trator_id + '|' + (f.turno || '')] = true; });
-    var nAtual = Object.keys(recAtual).length;
+    var detAtual = detalhePrazo(atual, fichas);
+    var espAtual = detAtual.esperado, nAtual = detAtual.recebido;
     // pendência mais antiga (das abertas de verdade)
     var antiga = null;
     state.pendencias.forEach(function (p) { if (!antiga || (p.aberta_em || '') < (antiga.aberta_em || '')) antiga = p; });
@@ -605,8 +620,14 @@
     var h = '<div class="kpis">';
     h += dirKpi('Fazendas em alerta', fAlertaAgora, cmp(fAlertaAgora, fAlertaAntes, true), fAlertaAgora > 0 ? 'atencao' : '');
     h += dirKpi('Pendências graves abertas', gravesAgora, cmp(gravesAgora, gravesAntes, true), gravesAgora > 0 ? 'grave' : '');
-    var pctInfo = (semCompleta ? 'semana de ' + semCompleta.label : 'nenhuma semana fechada ainda') +
-      ' · esta semana: ' + nAtual + ' de ' + espAtual + ' recebidas';
+    var pctInfo;
+    if (detFechada) {
+      pctInfo = 'semana de ' + semCompleta.label + ': ' + detFechada.recebido + ' de ' + detFechada.esperado + ' recebidas';
+      if (detFechada.fora > 0) pctInfo += ' · ' + detFechada.fora + ' fora do prazo';
+    } else {
+      pctInfo = 'nenhuma semana fechada ainda';
+    }
+    pctInfo += ' · esta semana: ' + nAtual + ' de ' + espAtual + ' até agora';
     h += dirKpi('Fichas recebidas no prazo', pctFechada == null ? '—' : pctFechada + '%', '<span class="dl-eq">' + escapeHtml(pctInfo) + '</span>', 'conferir');
     if (antiga) {
       var dAnt = Math.abs(diasRestantes(antiga.aberta_em) || 0);
