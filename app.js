@@ -15,6 +15,9 @@
     itens: [],           // a régua do cliente (109 itens) [{id,codigo,descricao,categoria,gravidade,prazo_dias,numero_ficha}]
     implementos: [],     // [{id,fazenda_id,numero,tipo,descricao,ativo}]
     envios: [],          // fichas aguardando conferência [{id,fazenda_id}]
+    intervalos: {},      // intervalos de troca de óleo por tipo {motor:400, hidraulico:1200}
+    trocas: [],          // trocas de óleo registradas [{trator_id,tipo,data,horimetro}]
+    horimetros: {},      // horímetro atual por trator {trator_id:{valor,data}}
     operadores: null,    // carregado sob demanda em Configurações
     usuarios: null       // carregado sob demanda em Configurações
   };
@@ -181,6 +184,33 @@
       state.itens = res[4].data || [];
       state.implementos = (res[5] && res[5].data) || [];
       state.envios = (res[6] && res[6].data) || [];
+    }).then(function () {
+      return carregarManutencao();
+    });
+  }
+
+  // Dados de manutenção (óleo): intervalos, trocas registradas e horímetro atual
+  // por trator. Resiliente — se as tabelas ainda não existirem (012 não rodada),
+  // segue sem quebrar o painel.
+  function carregarManutencao() {
+    function ok(p, fb) { return p.then(function (r) { return (r && !r.error && r.data) ? r.data : fb; }).catch(function () { return fb; }); }
+    return Promise.all([
+      ok(sb.from('manutencao_intervalos').select('tipo,horas'), []),
+      ok(sb.from('trocas_oleo').select('trator_id,tipo,data,horimetro').order('data', { ascending: false }), []),
+      ok(sb.from('fichas').select('trator_id,horimetro,horimetro_2,semana_inicio'), [])
+    ]).then(function (res) {
+      state.intervalos = {};
+      res[0].forEach(function (r) { state.intervalos[r.tipo] = r.horas; });
+      state.trocas = res[1];
+      // horímetro atual de cada trator = maior leitura registrada (o horímetro só sobe)
+      var H = {};
+      res[2].forEach(function (f) {
+        var v = (f.horimetro_2 != null) ? Number(f.horimetro_2) : (f.horimetro != null ? Number(f.horimetro) : null);
+        if (v == null || isNaN(v)) return;
+        var atual = H[f.trator_id];
+        if (!atual || v > atual.valor) H[f.trator_id] = { valor: v, data: f.semana_inicio || '' };
+      });
+      state.horimetros = H;
     });
   }
 
@@ -202,6 +232,9 @@
 
   function podeMudarGravidade() {
     return state.profile && ['dono', 'gerente_geral', 'provedor'].indexOf(state.profile.perfil) >= 0;
+  }
+  function podeEditarIntervalos() {
+    return state.profile && ['dono', 'gerente_geral', 'administrador', 'provedor'].indexOf(state.profile.perfil) >= 0;
   }
   // quem pode ligar/desligar "2 turnos": dono/chefe de frotas (qualquer fazenda) e o gerente da própria fazenda
   function podeTrocarTurnos(fazendaId) {
@@ -274,6 +307,50 @@
     return state.envios.filter(function (e) { return fid ? e.fazenda_id === fid : true; }).length;
   }
 
+  /* ---------- Óleo / horímetro ---------- */
+  var OLEO_TIPOS = [{ k: 'motor', nome: 'Óleo do motor' }, { k: 'hidraulico', nome: 'Óleo hidráulico' }];
+
+  function intervaloDe(tipo) {
+    var h = state.intervalos[tipo];
+    return (h != null) ? h : (tipo === 'motor' ? 400 : 1200);
+  }
+  function ultimaTroca(tid, tipo) {
+    var achada = null;
+    state.trocas.forEach(function (t) {
+      if (t.trator_id !== tid || t.tipo !== tipo) return;
+      if (!achada || (t.data || '') > (achada.data || '')) achada = t;
+    });
+    return achada;
+  }
+  function podeRegistrarTroca(fazendaId) {
+    if (!state.profile) return false;
+    var p = state.profile.perfil;
+    if (['dono', 'gerente_geral', 'administrador', 'provedor'].indexOf(p) >= 0) return true;
+    return p === 'gerente_fazenda' && state.profile.fazenda_id === fazendaId;
+  }
+  // situação do óleo de um tipo: sem_leitura / sem_registro / vencida / proxima / emdia
+  function statusOleo(tid, tipo) {
+    var intervalo = intervaloDe(tipo);
+    var atual = state.horimetros[tid];
+    var troca = ultimaTroca(tid, tipo);
+    if (!atual) return { estado: 'sem_leitura', intervalo: intervalo };
+    if (!troca) return { estado: 'sem_registro', intervalo: intervalo, atual: atual.valor };
+    var rodadas = atual.valor - Number(troca.horimetro);
+    var restante = intervalo - rodadas;
+    var estado = restante <= 0 ? 'vencida' : (restante <= intervalo * 0.1 ? 'proxima' : 'emdia');
+    return { estado: estado, intervalo: intervalo, atual: atual.valor, rodadas: rodadas, restante: restante, troca: troca };
+  }
+  // pior alerta de óleo do trator: 2 vencida, 1 próxima, 0 ok/sem dados
+  function oleoAlerta(tid) {
+    var pior = 0;
+    OLEO_TIPOS.forEach(function (o) {
+      var e = statusOleo(tid, o.k).estado;
+      if (e === 'vencida') pior = Math.max(pior, 2);
+      else if (e === 'proxima') pior = Math.max(pior, 1);
+    });
+    return pior;
+  }
+
   function pesoEstado(e) { return { critico: 0, atencao: 1, emdia: 2, ok: 3 }[e]; }
 
   /* ---------- Roteador ---------- */
@@ -293,6 +370,7 @@
     if (parts[0] === 'config') {
       if (parts[1] === 'item' && parts[2]) return viewItemGravidade(parts[2]);
       if (parts[1] === 'gravidade') return viewItensGravidade();
+      if (parts[1] === 'oleo') return viewConfigOleo();
       if (['fazendas', 'tratores', 'operadores', 'usuarios'].indexOf(parts[1]) >= 0) return viewConfigLista(parts[1]);
       return viewConfigMenu();
     }
@@ -307,6 +385,7 @@
     var totalDuvidas = state.pendencias.filter(function (p) { return p.tipo === 'duvida'; }).length;
 
     var totalConferir = fichasConferir(null);
+    var totalOleo = state.tratores.filter(function (t) { return oleoAlerta(t.id) > 0; }).length;
 
     var resumos = state.fazendas.map(function (f) {
       var r = resumoFazenda(f.id); r.id = f.id; r.nome = f.nome; r.conferir = fichasConferir(f.id); return r;
@@ -326,6 +405,7 @@
       kpi('Atrasadas', totalAtras, 'atraso', 'passaram do prazo') +
       kpi('Dúvidas a confirmar', totalDuvidas, 'duvida', 'conferir na ficha') +
       kpi('Fichas a conferir', totalConferir, 'conferir', 'fotos aguardando') +
+      kpi('Óleo a trocar', totalOleo, 'oleo', 'tratores no aviso') +
       kpi('Fazendas críticas', fazCriticas, '', 'de ' + state.fazendas.length + ' fazendas') +
       '</div>';
 
@@ -440,7 +520,8 @@
       '</div>' +
       '<div class="card-meta" style="padding-left:10px;margin-top:10px">' + escapeHtml(t.modelo || '') +
         ' · <span style="text-transform:capitalize">' + escapeHtml(t.implemento_tipo || '') + '</span>' +
-        (t.roda_2_turnos ? ' · <span class="tag">2 turnos</span>' : '') + '</div>' +
+        (t.roda_2_turnos ? ' · <span class="tag">2 turnos</span>' : '') +
+        (oleoAlerta(t.id) === 2 ? ' · <span class="tag oleo-late">óleo vencido</span>' : (oleoAlerta(t.id) === 1 ? ' · <span class="tag oleo-soon">óleo a trocar</span>' : '')) + '</div>' +
       (r.total ? '<div class="sev-row">' + sevBox('g', r.g, 'graves') + sevBox('m', r.m, 'médios') + sevBox('l', r.l, 'leves') + '</div>' +
         '<div class="card-foot"><span>&nbsp;</span>' + prazoResumo(r.pior) + '</div>' : '') +
       '</div>';
@@ -490,12 +571,16 @@
       });
     }
 
+    html += '<div class="section-title">Manutenção — óleo</div>';
+    html += bloqueoOleo(t);
+
     html += '<div class="section-title">Histórico</div>';
     html += '<div id="hist-trator"><div class="loading" style="padding:14px">Carregando histórico…</div></div>';
 
     el.view.innerHTML = html;
     bindCards();
     carregarHistoricoTrator(tid);
+    wireOleo(t);
     var bt = document.querySelector('.btn-turnos');
     if (bt) bt.addEventListener('click', function () { trocar2Turnos(bt.getAttribute('data-id'), bt.getAttribute('data-novo') === '1'); });
     // botão "Marcar resolvido" no próprio cartão (sem abrir o detalhe)
@@ -588,6 +673,93 @@
     if (n == null) return '';
     var s = String(n).replace('.', ',');
     return s + ' h';
+  }
+
+  /* ---------- Bloco de óleo na tela do trator ---------- */
+  function oleoClasse(estado) {
+    return { vencida: 'o-late', proxima: 'o-soon', emdia: 'o-ok', sem_registro: 'o-none', sem_leitura: 'o-none' }[estado] || '';
+  }
+  function oleoTexto(s) {
+    if (s.estado === 'sem_leitura') return 'Sem leitura de horímetro ainda';
+    if (s.estado === 'sem_registro') return 'Sem registro de troca — registre a última para o aviso começar';
+    var r = Math.round(s.restante), rod = Math.round(s.rodadas);
+    if (s.estado === 'vencida') return 'Troca VENCIDA — passou ' + (-r) + ' h (rodou ' + rod + ' h desde a última)';
+    if (s.estado === 'proxima') return 'Trocar em breve — faltam ' + r + ' h';
+    return 'Em dia — faltam ' + r + ' h';
+  }
+  function bloqueoOleo(t) {
+    var atual = state.horimetros[t.id];
+    var h = '<div class="oleo-box">';
+    h += '<div class="oleo-atual">Horímetro atual: <b>' + (atual ? formatHoras(atual.valor) : '— (sem leitura quinzenal ainda)') + '</b></div>';
+    OLEO_TIPOS.forEach(function (o) {
+      var s = statusOleo(t.id, o.k);
+      var tr = s.troca ? '<div class="oleo-ult">última troca: ' + escapeHtml(formatBr(s.troca.data)) + ' · ' + escapeHtml(formatHoras(s.troca.horimetro)) + '</div>' : '';
+      h += '<div class="oleo-row ' + oleoClasse(s.estado) + '">' +
+        '<div class="oleo-nome">' + o.nome + '<span class="oleo-int">troca a cada ' + s.intervalo + ' h</span>' + tr + '</div>' +
+        '<div class="oleo-stat">' + escapeHtml(oleoTexto(s)) + '</div>' +
+        '</div>';
+    });
+    h += '<div id="oleo-dica" class="oleo-dica hide"></div>';
+    if (podeRegistrarTroca(t.fazenda_id)) {
+      h += '<button type="button" id="btn-troca" class="btn btn-ghost" style="margin-top:6px">Registrar troca de óleo</button>';
+      h += '<div id="troca-form" class="troca-form hide"></div>';
+    }
+    h += '</div>';
+    return h;
+  }
+  function wireOleo(t) {
+    // dica: alguma OBS da ficha falando de óleo (só informativo, não registra nada)
+    sb.from('marcacoes').select('observacao,fichas!inner(trator_id,semana_inicio)')
+      .eq('fichas.trator_id', t.id)
+      .or('observacao.ilike.%óleo%,observacao.ilike.%oleo%')
+      .then(function (r) {
+        var box = document.getElementById('oleo-dica');
+        if (!box || !r || r.error || !r.data || !r.data.length) return;
+        var rows = r.data.slice().sort(function (a, b) {
+          return ((b.fichas && b.fichas.semana_inicio) || '').localeCompare((a.fichas && a.fichas.semana_inicio) || '');
+        });
+        var txt = rows[0].observacao || '';
+        if (!txt) return;
+        box.innerHTML = '💡 Dica da ficha: “' + escapeHtml(txt) + '”';
+        box.classList.remove('hide');
+      });
+    var btn = document.getElementById('btn-troca');
+    if (!btn) return;
+    btn.addEventListener('click', function () {
+      var box = document.getElementById('troca-form');
+      if (!box) return;
+      if (!box.classList.contains('hide')) { box.classList.add('hide'); return; }
+      var atual = state.horimetros[t.id];
+      box.innerHTML =
+        '<div class="field"><label for="tr-tipo">Qual óleo foi trocado?</label><select id="tr-tipo" class="inp">' +
+          '<option value="motor">Óleo do motor</option><option value="hidraulico">Óleo hidráulico</option></select></div>' +
+        '<div class="conf-grid2">' +
+          '<div class="field"><label for="tr-data">Data da troca</label><input id="tr-data" class="inp" type="date"></div>' +
+          '<div class="field"><label for="tr-hor">Horímetro no dia</label><input id="tr-hor" class="inp" type="number" step="0.1" inputmode="decimal"></div>' +
+        '</div>' +
+        '<div id="tr-msg" class="conf-msg"></div>' +
+        '<button type="button" id="tr-salvar" class="btn btn-primary">Salvar troca</button>';
+      box.classList.remove('hide');
+      document.getElementById('tr-data').value = new Date().toISOString().slice(0, 10);
+      if (atual) document.getElementById('tr-hor').value = atual.valor;
+      document.getElementById('tr-salvar').addEventListener('click', function () { salvarTroca(t); });
+    });
+  }
+  function salvarTroca(t) {
+    var msg = document.getElementById('tr-msg');
+    var tipo = val('tr-tipo'), data = val('tr-data'), hor = numOrNull('tr-hor');
+    if (!data) { msgErro(msg, 'Escolha a data da troca.'); return; }
+    if (hor == null) { msgErro(msg, 'Informe o horímetro do dia da troca.'); return; }
+    var btn = document.getElementById('tr-salvar'); btn.disabled = true;
+    msg.className = 'conf-msg'; msg.textContent = 'Salvando…';
+    sb.from('trocas_oleo').insert({
+      cliente_id: state.profile.cliente_id, fazenda_id: t.fazenda_id, trator_id: t.id,
+      tipo: tipo, data: data, horimetro: hor, registrada_por: state.profile.id
+    }).then(function (r) {
+      if (r.error) { btn.disabled = false; msgErro(msg, 'Não consegui salvar: ' + r.error.message); return; }
+      state.trocas.unshift({ trator_id: t.id, tipo: tipo, data: data, horimetro: hor });
+      viewTrator(t.id);
+    });
   }
 
   function prazoTag(prazo) {
@@ -803,6 +975,7 @@
   function viewConfigMenu() {
     var secoes = [
       ['gravidade', 'Itens e gravidade', itensChecklist().length + ' itens · mudar gravidade e prazo', true],
+      ['oleo', 'Troca de óleo', 'Motor ' + intervaloDe('motor') + ' h · hidráulico ' + intervaloDe('hidraulico') + ' h', podeEditarIntervalos()],
       ['fazendas', 'Fazendas', state.fazendas.length + ' cadastradas', false],
       ['tratores', 'Tratores e implementos', state.tratores.length + ' cadastrados', false],
       ['operadores', 'Operadores', 'Lista por fazenda', false],
@@ -819,13 +992,50 @@
         '</div></div>';
     });
     html += '</div>';
-    html += '<div class="cfg-note">Por enquanto, só a gravidade dos itens é editável aqui. O cadastro de fazendas, tratores, operadores e usuários vem numa próxima etapa — esta tela serve para consultar.</div>';
+    html += '<div class="cfg-note">Por enquanto são editáveis a gravidade dos itens e os intervalos de troca de óleo. O cadastro de fazendas, tratores, operadores e usuários vem numa próxima etapa — esta tela serve para consultar.</div>';
     html += '<div class="cfg-logout"><button id="cfg-sair" class="btn btn-ghost">Sair da conta</button></div>';
     el.view.innerHTML = html;
     bindCards();
     var cs = document.getElementById('cfg-sair');
     if (cs) cs.addEventListener('click', function () {
       sb.auth.signOut().then(function () { location.reload(); });
+    });
+  }
+
+  function viewConfigOleo() {
+    var pode = podeEditarIntervalos();
+    var html = crumb([['#/painel', 'Painel'], ['#/config', 'Configurações'], [null, 'Troca de óleo']]);
+    html += '<div class="section-title">Intervalos de troca de óleo</div>';
+    html += '<div class="cfg-note">De quantas em quantas horas trocar cada óleo. O sistema usa isso com a última troca registrada em cada trator para avisar quando a troca está próxima ou vencida.</div>';
+    html += '<div class="oleo-cfg">';
+    html += '<div class="field"><label for="int-motor">Óleo do motor (horas)</label>' +
+      '<input id="int-motor" class="inp" type="number" min="1" step="1" inputmode="numeric" value="' + intervaloDe('motor') + '"' + (pode ? '' : ' disabled') + '></div>';
+    html += '<div class="field"><label for="int-hidr">Óleo hidráulico (horas)</label>' +
+      '<input id="int-hidr" class="inp" type="number" min="1" step="1" inputmode="numeric" value="' + intervaloDe('hidraulico') + '"' + (pode ? '' : ' disabled') + '></div>';
+    html += '<div id="int-msg" class="conf-msg"></div>';
+    if (pode) html += '<button type="button" id="int-salvar" class="btn btn-primary">Salvar intervalos</button>';
+    else html += '<div class="cfg-note">Você pode consultar, mas só o dono, o chefe de frotas ou o administrador mudam esses valores.</div>';
+    html += '</div>';
+    el.view.innerHTML = html;
+    bindCards();
+    var bs = document.getElementById('int-salvar');
+    if (bs) bs.addEventListener('click', salvarIntervalos);
+  }
+
+  function salvarIntervalos() {
+    var msg = document.getElementById('int-msg');
+    var m = parseInt(val('int-motor'), 10), hi = parseInt(val('int-hidr'), 10);
+    if (!m || m < 1 || !hi || hi < 1) { msgErro(msg, 'Informe valores de horas maiores que zero.'); return; }
+    var bs = document.getElementById('int-salvar'); bs.disabled = true;
+    msg.className = 'conf-msg'; msg.textContent = 'Salvando…';
+    sb.from('manutencao_intervalos').upsert([
+      { cliente_id: state.profile.cliente_id, tipo: 'motor', horas: m },
+      { cliente_id: state.profile.cliente_id, tipo: 'hidraulico', horas: hi }
+    ], { onConflict: 'cliente_id,tipo' }).then(function (r) {
+      if (r.error) { bs.disabled = false; msgErro(msg, 'Não consegui salvar: ' + r.error.message); return; }
+      state.intervalos.motor = m; state.intervalos.hidraulico = hi;
+      alerta('Intervalos salvos: motor ' + m + ' h, hidráulico ' + hi + ' h.');
+      location.hash = '#/config';
     });
   }
 

@@ -195,6 +195,25 @@ a{color:inherit}
 .hist-res-item{background:var(--surface);border:1px solid var(--line);border-left:3px solid var(--good);border-radius:11px;padding:10px 12px}
 .hr-desc{font-size:14px;color:var(--ink)}
 .hr-meta{font-size:12.5px;color:var(--ink-dim);margin-top:3px}
+/* Óleo / horímetro */
+.kpi.oleo .value{color:var(--leve)}
+.oleo-box{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:12px 14px;display:flex;flex-direction:column;gap:8px}
+.oleo-atual{font-size:14px;color:var(--ink)}
+.oleo-row{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:9px 11px;border-radius:9px;background:var(--surface-2);border-left:3px solid var(--line-strong)}
+.oleo-row.o-ok{border-left-color:var(--good)}
+.oleo-row.o-soon{border-left-color:var(--medio)}
+.oleo-row.o-late{border-left-color:var(--grave)}
+.oleo-nome{font-size:13.5px;font-weight:600;color:var(--ink)}
+.oleo-int{display:block;font-size:11.5px;font-weight:400;color:var(--ink-faint)}
+.oleo-ult{display:block;font-size:11.5px;font-weight:400;color:var(--ink-dim);margin-top:2px}
+.oleo-stat{font-size:13px;color:var(--ink-dim);text-align:right;min-width:0}
+.oleo-row.o-soon .oleo-stat{color:#FFC65A}
+.oleo-row.o-late .oleo-stat{color:#FF8277;font-weight:600}
+.oleo-dica{font-size:13px;color:#CFE0F5;background:rgba(91,141,214,.12);border:1px solid rgba(91,141,214,.3);border-radius:9px;padding:9px 12px}
+.troca-form{display:flex;flex-direction:column;gap:10px;background:var(--surface-2);border:1px solid var(--line);border-radius:10px;padding:12px;margin-top:4px}
+.oleo-cfg{display:flex;flex-direction:column;gap:12px;max-width:420px}
+.tag.oleo-soon{color:#FFC65A;border-color:rgba(255,176,32,.4)}
+.tag.oleo-late{color:#FF8277;border-color:rgba(255,90,77,.4)}
 .det-tags{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:12px}
 .foto-click{cursor:pointer}
 .foto .ph.has{background-size:cover;background-position:center;border-style:solid;color:transparent}
