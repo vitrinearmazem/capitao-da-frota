@@ -413,16 +413,17 @@
   function detalhePrazo(semana, fichas) {
     var esperado = 0;
     state.tratores.forEach(function (t) { if (!tratorParado(t.id)) esperado += t.roda_2_turnos ? 2 : 1; });
-    var receb = {}, fora = {};
+    // recebida = existe ficha com semana_inicio dentro da semana (conta as fichas);
+    // no prazo = enviada_em até a terça seguinte; fora do prazo = depois disso
+    var recebido = 0, fora = 0;
     fichas.forEach(function (f) {
       if (!naSemana(f.semana_inicio, semana)) return;
-      var k = f.trator_id + '|' + (f.turno || '');
-      receb[k] = true;
+      recebido++;
       var ed = soData(f.enviada_em);
-      if (!(ed && ed <= semana.tercaISO)) fora[k] = true;
+      if (!(ed && ed <= semana.tercaISO)) fora++;
     });
-    var r = Object.keys(receb).length, fr = Object.keys(fora).length, noPrazo = r - fr;
-    return { esperado: esperado, recebido: r, fora: fr, noPrazo: noPrazo, pct: esperado ? Math.round(100 * Math.min(noPrazo, esperado) / esperado) : null };
+    var noPrazo = recebido - fora;
+    return { esperado: esperado, recebido: recebido, fora: fora, noPrazo: noPrazo, pct: esperado ? Math.round(100 * Math.min(noPrazo, esperado) / esperado) : null };
   }
   // situação do óleo de um tipo: sem_leitura / sem_registro / vencida / proxima / emdia
   function statusOleo(tid, tipo) {
