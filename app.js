@@ -5,6 +5,10 @@
   var cfg = window.CAPITAO_CONFIG;
   var sb = window.supabase.createClient(cfg.SUPABASE_URL, cfg.SUPABASE_KEY);
 
+  // Link de convite: o Supabase abre o site já logado, com "type=invite" no endereço.
+  // Capturamos ANTES de o supabase-js consumir/limpar o hash, para pedir a criação da senha.
+  var inviteNaUrl = /[#&]type=invite(?:&|$)/.test(location.hash || '');
+
   // Estado em memória
   var state = {
     profile: null,       // {id, nome, perfil, cliente_id}
@@ -44,6 +48,7 @@
   };
 
   var loginMode = 'login'; // login | forgot | recovery
+  var inviting = false;    // true quando a pessoa chegou por link de convite (cria a 1ª senha)
 
   function setMode(m) {
     loginMode = m;
@@ -55,7 +60,18 @@
     el.btnVoltar.classList.toggle('hide', m === 'login');
     if (m === 'login') { el.loginBtn.textContent = 'Entrar'; el.loginSub.textContent = 'Painel de comando dos checklists'; }
     if (m === 'forgot') { el.loginBtn.textContent = 'Enviar link de recuperação'; el.loginSub.textContent = 'Digite seu email e enviaremos um link para criar uma nova senha.'; }
-    if (m === 'recovery') { el.loginBtn.textContent = 'Salvar nova senha'; el.loginSub.textContent = 'Crie sua nova senha de acesso.'; }
+    if (m === 'recovery') {
+      var lblNova = document.querySelector('#f-nova label');
+      if (inviting) {
+        el.loginBtn.textContent = 'Criar senha e entrar';
+        el.loginSub.textContent = 'Bem-vindo! Crie sua senha de acesso.';
+        if (lblNova) lblNova.textContent = 'Senha';
+      } else {
+        el.loginBtn.textContent = 'Salvar nova senha';
+        el.loginSub.textContent = 'Crie sua nova senha de acesso.';
+        if (lblNova) lblNova.textContent = 'Nova senha';
+      }
+    }
     el.loginBtn.disabled = false;
   }
   el.btnForgot.addEventListener('click', function () { setMode('forgot'); el.email.focus(); });
@@ -122,13 +138,14 @@
 
   function doRecovery() {
     if (!el.nova.value || el.nova.value.length < 6) {
-      el.loginMsg.textContent = 'A nova senha precisa ter pelo menos 6 letras/números.'; el.loginMsg.className = 'msg err'; return;
+      el.loginMsg.textContent = 'A senha precisa ter pelo menos 6 letras/números.'; el.loginMsg.className = 'msg err'; return;
     }
     el.loginBtn.disabled = true; el.loginBtn.textContent = 'Salvando...';
     sb.auth.updateUser({ password: el.nova.value }).then(function (r) {
       if (r.error) {
         el.loginMsg.textContent = 'Não consegui salvar: ' + r.error.message;
-        el.loginMsg.className = 'msg err'; el.loginBtn.disabled = false; el.loginBtn.textContent = 'Salvar nova senha'; return;
+        el.loginMsg.className = 'msg err'; el.loginBtn.disabled = false;
+        el.loginBtn.textContent = inviting ? 'Criar senha e entrar' : 'Salvar nova senha'; return;
       }
       iniciarApp();
     });
@@ -2799,18 +2816,29 @@
 
   /* ---------- Start ---------- */
   var recovering = false;
+
+  function pedirCriarSenha() {
+    el.app.classList.add('hide');
+    el.login.classList.remove('hide');
+    setMode('recovery');   // reaproveita o formulário de senha (campo "nova" + salvar)
+    el.nova.focus();
+  }
+
   sb.auth.onAuthStateChange(function (event) {
     if (event === 'PASSWORD_RECOVERY') {
       recovering = true;
-      el.app.classList.add('hide');
-      el.login.classList.remove('hide');
-      setMode('recovery');
-      el.nova.focus();
+      inviting = false;
+      pedirCriarSenha();
+    } else if (event === 'SIGNED_IN' && inviteNaUrl && !inviting && !recovering) {
+      // Convite: a pessoa entrou pelo link sem senha — pedir para criar a 1ª senha.
+      inviting = true;
+      pedirCriarSenha();
     }
   });
 
   sb.auth.getSession().then(function (r) {
-    if (recovering) return;
+    if (recovering || inviting) return;
+    if (inviteNaUrl) { inviting = true; pedirCriarSenha(); return; }  // convite: cria senha antes de entrar
     if (r.data.session) iniciarApp();
     else { el.login.classList.remove('hide'); setMode('login'); el.email.focus(); }
   });
