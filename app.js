@@ -360,16 +360,17 @@
   function semanasRecentes(n) {
     var dom = inicioSemana(new Date()), out = [];
     for (var i = n - 1; i >= 0; i--) {
-      var ini = addDiasDate(dom, -7 * i), fimExcl = addDiasDate(ini, 7);
-      out.push({ iniISO: isoDe(ini), fimExclISO: isoDe(fimExcl), tercaISO: isoDe(addDiasDate(fimExcl, 2)), label: pad2(ini.getDate()) + '/' + pad2(ini.getMonth() + 1) });
+      var ini = addDiasDate(dom, -7 * i), fimExcl = addDiasDate(ini, 7), seg = addDiasDate(ini, 1);
+      out.push({ iniISO: isoDe(ini), segISO: isoDe(seg), fimExclISO: isoDe(fimExcl), tercaISO: isoDe(addDiasDate(fimExcl, 2)), label: pad2(seg.getDate()) + '/' + pad2(seg.getMonth() + 1) });
     }
     return out;
   }
   // pendências abertas no fim de uma semana (fimExclISO = domingo seguinte), por fazenda e no total
-  function snapshotSemana(fimExclISO, pends) {
+  function snapshotSemana(fimExclISO, pends, entradaFn) {
     var porFaz = {}, tot = { g: 0, m: 0, l: 0 };
     pends.forEach(function (p) {
-      var aberta = p.aberta_em && p.aberta_em < fimExclISO;
+      var entrada = entradaFn ? entradaFn(p) : p.aberta_em;
+      var aberta = entrada && entrada < fimExclISO;
       var fechada = p.resolvida_em && p.resolvida_em < fimExclISO;
       if (!aberta || fechada) return;
       var f = porFaz[p.fazenda_id] || (porFaz[p.fazenda_id] = { g: 0, m: 0, l: 0, atras: 0, total: 0 });
@@ -547,41 +548,70 @@
     var desde4 = semanas[Math.max(0, semanas.length - 4)].iniISO;
     function g(p, fb) { return p.then(function (r) { return (r && !r.error && r.data) ? r.data : fb; }).catch(function () { return fb; }); }
     Promise.all([
-      g(sb.from('pendencias').select('fazenda_id,trator_id,gravidade_base,aberta_em,resolvida_em,prazo,status'), []),
+      g(sb.from('pendencias').select('fazenda_id,trator_id,item_id,gravidade_base,aberta_em,resolvida_em,prazo,status'), []),
       g(sb.from('fichas').select('trator_id,fazenda_id,turno,operador_id,semana_inicio,enviada_em'), []),
-      g(sb.from('marcacoes').select('fichas!inner(trator_id,turno,semana_inicio,operadores(nome))').gte('fichas.semana_inicio', desde4), [])
+      g(sb.from('marcacoes').select('fichas!inner(trator_id,turno,semana_inicio,operadores(nome))').gte('fichas.semana_inicio', desde4), []),
+      g(sb.from('marcacoes').select('item_id,fichas!inner(trator_id,semana_inicio)'), [])
     ]).then(function (res) {
-      renderDiretoria(res[0], res[1], res[2], semanas);
+      renderDiretoria(res[0], res[1], res[2], semanas, res[3]);
     });
   }
 
-  function renderDiretoria(pends, fichas, marcs, semanas) {
+  function renderDiretoria(pends, fichas, marcs, semanas, origemMarcs) {
     var box = document.getElementById('dir-body'); if (!box) return;
     var hojeISO = new Date().toISOString().slice(0, 10);
     var atual = semanas[semanas.length - 1];
-    var snapAgora = snapshotSemana(isoDe(addDiasDate(new Date(), 1)), pends);
-    var snapFimPassada = snapshotSemana(atual.iniISO, pends); // fim da semana passada
+
+    // semana (domingo) da PRIMEIRA ficha ligada a cada trator+item — usada p/ evolução e tendência
+    var origem = {};
+    (origemMarcs || []).forEach(function (m) {
+      var fi = m.fichas; if (!fi || !fi.semana_inicio || !m.item_id) return;
+      var k = fi.trator_id + '|' + m.item_id;
+      if (!origem[k] || fi.semana_inicio < origem[k]) origem[k] = fi.semana_inicio;
+    });
+    function entradaDe(p) {
+      return semanaDomingoDe(origem[p.trator_id + '|' + p.item_id] || p.aberta_em);
+    }
+
+    var snapAgora = snapshotSemana(isoDe(addDiasDate(new Date(), 1)), pends, entradaDe);
+    var snapFimPassada = snapshotSemana(atual.iniISO, pends, entradaDe); // fim da semana passada
+
+    // só compara com a semana passada se ela realmente teve fichas recebidas (nunca inventa semana)
+    var semPassada = semanas[semanas.length - 2] || null;
+    var temAnterior = !!(semPassada && fichas.some(function (f) {
+      return semanaDomingoDe(f.semana_inicio) === semPassada.iniISO;
+    }));
+    function cmp(agora, antes, maisEhPior) {
+      return temAnterior ? delta(agora, antes, maisEhPior) : '<span class="dl-eq">sem semana anterior para comparar</span>';
+    }
 
     // ---- cartões do topo ----
     var fAlertaAgora = fazendasEmAlerta(snapAgora), fAlertaAntes = fazendasEmAlerta(snapFimPassada);
     var gravesAgora = snapAgora.tot.g, gravesAntes = snapFimPassada.tot.g;
-    // % no prazo: última semana cuja terça já passou
-    var semCompleta = null, semAnterior = null;
-    for (var i = semanas.length - 1; i >= 0; i--) { if (semanas[i].tercaISO < hojeISO) { semCompleta = semanas[i]; semAnterior = semanas[i - 1] || null; break; } }
-    var pctAgora = semCompleta ? percentNoPrazo(semCompleta, fichas) : null;
-    var pctAntes = semAnterior ? percentNoPrazo(semAnterior, fichas) : null;
+    // % no prazo: última semana JÁ FECHADA (cuja terça seguinte já passou)
+    var semCompleta = null;
+    for (var i = semanas.length - 1; i >= 0; i--) { if (semanas[i].tercaISO < hojeISO) { semCompleta = semanas[i]; break; } }
+    var pctFechada = semCompleta ? percentNoPrazo(semCompleta, fichas) : null;
+    // semana em andamento: quantas fichas já chegaram de quantas esperadas
+    var espAtual = 0;
+    state.tratores.forEach(function (t) { if (!tratorParado(t.id)) espAtual += t.roda_2_turnos ? 2 : 1; });
+    var recAtual = {};
+    fichas.forEach(function (f) { if (semanaDomingoDe(f.semana_inicio) === atual.iniISO) recAtual[f.trator_id + '|' + (f.turno || '')] = true; });
+    var nAtual = Object.keys(recAtual).length;
     // pendência mais antiga (das abertas de verdade)
     var antiga = null;
     state.pendencias.forEach(function (p) { if (!antiga || (p.aberta_em || '') < (antiga.aberta_em || '')) antiga = p; });
 
     var h = '<div class="kpis">';
-    h += dirKpi('Fazendas em alerta', fAlertaAgora, delta(fAlertaAgora, fAlertaAntes, true), fAlertaAgora > 0 ? 'atencao' : '');
-    h += dirKpi('Pendências graves abertas', gravesAgora, delta(gravesAgora, gravesAntes, true), gravesAgora > 0 ? 'grave' : '');
-    h += dirKpi('Fichas recebidas no prazo', pctAgora == null ? '—' : pctAgora + '%', (pctAgora != null && pctAntes != null) ? delta(pctAgora, pctAntes, false) : '', 'conferir');
+    h += dirKpi('Fazendas em alerta', fAlertaAgora, cmp(fAlertaAgora, fAlertaAntes, true), fAlertaAgora > 0 ? 'atencao' : '');
+    h += dirKpi('Pendências graves abertas', gravesAgora, cmp(gravesAgora, gravesAntes, true), gravesAgora > 0 ? 'grave' : '');
+    var pctInfo = (semCompleta ? 'semana de ' + semCompleta.label : 'nenhuma semana fechada ainda') +
+      ' · esta semana: ' + nAtual + ' de ' + espAtual + ' recebidas';
+    h += dirKpi('Fichas recebidas no prazo', pctFechada == null ? '—' : pctFechada + '%', '<span class="dl-eq">' + escapeHtml(pctInfo) + '</span>', 'conferir');
     if (antiga) {
       var dAnt = Math.abs(diasRestantes(antiga.aberta_em) || 0);
       var ondeAnt = nomeFaz(antiga.fazenda_id) + (antiga.itens && antiga.itens.descricao ? ' · ' + antiga.itens.descricao : '');
-      h += dirKpi('Pendência mais antiga', dAnt + ' dias', '', '', ondeAnt);
+      h += dirKpi('Pendência mais antiga', dAnt + (dAnt === 1 ? ' dia' : ' dias'), '', '', ondeAnt);
     } else {
       h += dirKpi('Pendência mais antiga', '—', '', '', 'nenhuma aberta');
     }
@@ -590,13 +620,13 @@
     // ---- gráfico de evolução ----
     h += '<div class="dir-card"><div class="dir-card-tit">Evolução da frota</div>' +
       '<div class="dir-card-sub">Pendências abertas por semana, por gravidade — últimas ' + semanas.length + ' semanas</div>';
-    h += chartEvolucao(semanas, pends);
+    h += chartEvolucao(semanas, pends, entradaDe);
     h += '<div class="chart-leg"><span class="lg g">Graves</span><span class="lg m">Médios</span><span class="lg l">Leves</span></div>';
     h += '</div>';
 
     // ---- fazendas por urgência (com tendência) ----
     h += '<div class="dir-card"><div class="dir-card-tit">Fazendas por urgência</div>';
-    var totPorFazSem = semanas.map(function (s) { return snapshotSemana(s.fimExclISO, pends).porFaz; });
+    var totPorFazSem = semanas.map(function (s) { return snapshotSemana(s.fimExclISO, pends, entradaDe).porFaz; });
     var linhas = state.fazendas.map(function (f) {
       var r = resumoFazenda(f.id);
       var serie = totPorFazSem.map(function (pf) { return (pf[f.id] && pf[f.id].total) || 0; });
@@ -682,8 +712,8 @@
     var cls = pior ? 'dl-bad' : 'dl-good';
     return '<span class="' + cls + '">' + seta + ' ' + Math.abs(d) + ' vs. semana passada</span>';
   }
-  function chartEvolucao(semanas, pends) {
-    var dados = semanas.map(function (s) { var t = snapshotSemana(s.fimExclISO, pends).tot; return { g: t.g, m: t.m, l: t.l, tot: t.g + t.m + t.l, label: s.label }; });
+  function chartEvolucao(semanas, pends, entradaFn) {
+    var dados = semanas.map(function (s) { var t = snapshotSemana(s.fimExclISO, pends, entradaFn).tot; return { g: t.g, m: t.m, l: t.l, tot: t.g + t.m + t.l, label: s.label }; });
     var max = Math.max(1, Math.max.apply(null, dados.map(function (d) { return d.tot; })));
     var W = 100, H = 48, n = dados.length, bw = W / n * 0.6, gap = W / n;
     var svg = '<svg class="chart" viewBox="0 0 ' + W + ' ' + H + '" preserveAspectRatio="none" role="img">';
