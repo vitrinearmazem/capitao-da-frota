@@ -2203,6 +2203,9 @@
 
     // coluna do formulário
     h += '<div class="conf-form-col">';
+    h += '<div class="conf-ia"><button type="button" id="btn-ler-ia" class="btn btn-ghost">✨ Ler com IA</button>' +
+      '<span class="conf-ia-hint">pré-preenche o formulário pela foto; você confere e ajusta.</span></div>';
+    h += '<div id="conf-ia-msg" class="conf-ia-msg hide"></div>';
     h += '<div class="conf-sec">Dados da ficha</div>';
     h += '<div class="field"><label>Tipo da ficha</label><div class="conf-radio">' +
       '<label><input type="radio" name="tf" value="diaria" checked> Diária</label>' +
@@ -2285,6 +2288,180 @@
       b.addEventListener('click', function () { descartarFicha(ev, b.getAttribute('data-motivo')); });
     });
     document.getElementById('btn-lancar').addEventListener('click', function () { lancarConferencia(ev); });
+    document.getElementById('btn-ler-ia').addEventListener('click', function () { lerComIA(ev); });
+  }
+
+  /* ---------- Leitor automático (IA) — pré-preenche a conferência ---------- */
+  function iaMsg(texto, classe) {
+    var m = document.getElementById('conf-ia-msg'); if (!m) return;
+    m.className = 'conf-ia-msg' + (classe ? ' ' + classe : '');
+    m.innerHTML = texto;
+    m.classList.remove('hide');
+  }
+  function lerComIA(ev) {
+    var btn = document.getElementById('btn-ler-ia'); if (!btn) return;
+    btn.disabled = true; var txtAntes = btn.textContent; btn.textContent = 'Lendo a foto…';
+    iaMsg('Lendo a foto com a IA… pode levar alguns segundos.', '');
+    sb.functions.invoke('ler-ficha', { body: { envio_id: ev.id } }).then(function (r) {
+      btn.disabled = false; btn.textContent = txtAntes;
+      var d = r && r.data;
+      if (r && r.error && !d) {
+        iaMsg('Não consegui usar a leitura automática agora. Pode preencher à mão normalmente.', 'err');
+        return;
+      }
+      if (!d) { iaMsg('A leitura não voltou nada. Preencha à mão.', 'err'); return; }
+      if (d.erro === 'sem_chave') {
+        iaMsg('A leitura por IA ainda não está ligada (falta a chave). Preencha à mão por enquanto.', 'warn');
+        return;
+      }
+      if (d.erro) {
+        iaMsg('A leitura falhou (' + escapeHtml(d.erro) + '). Preencha à mão; nada foi perdido.', 'err');
+        return;
+      }
+      preencherComLeitura(ev, d);
+    }).catch(function () {
+      btn.disabled = false; btn.textContent = txtAntes;
+      iaMsg('Não consegui usar a leitura automática agora. Pode preencher à mão normalmente.', 'err');
+    });
+  }
+
+  function normNumMaquina(s) {
+    var d = String(s == null ? '' : s).replace(/\D/g, '');
+    if (d.length < 3) return d;
+    var n3 = d.slice(-3);
+    var grupo = d.slice(0, -3);
+    if (grupo.length === 1) grupo = '0' + grupo;
+    if (!grupo) grupo = '';
+    return grupo ? (grupo + '-' + n3) : n3;
+  }
+  function acharPorNumero(lista, num) {
+    if (!num) return null;
+    var alvo = normNumMaquina(num);
+    for (var i = 0; i < lista.length; i++) {
+      if (lista[i].numero === num || normNumMaquina(lista[i].numero) === alvo) return lista[i];
+    }
+    return null;
+  }
+  function acharOperador(ops, nome) {
+    if (!nome) return null;
+    var n = String(nome).trim().toLowerCase();
+    var i;
+    for (i = 0; i < ops.length; i++) if (String(ops[i].nome).trim().toLowerCase() === n) return ops[i];
+    for (i = 0; i < ops.length; i++) {
+      var o = String(ops[i].nome).trim().toLowerCase();
+      if (o.indexOf(n) >= 0 || n.indexOf(o.split(' ')[0]) >= 0) return ops[i];
+    }
+    return null;
+  }
+  function acharItem(codigo) {
+    if (codigo == null) return null;
+    var c = String(codigo).trim().toUpperCase();
+    for (var i = 0; i < state.itens.length; i++) {
+      if (String(state.itens[i].codigo).trim().toUpperCase() === c) return state.itens[i];
+    }
+    return null;
+  }
+  function setRadio(name, valor) {
+    var e = document.querySelector('input[name="' + name + '"][value="' + valor + '"]');
+    if (e) { e.checked = true; return true; }
+    return false;
+  }
+
+  function preencherComLeitura(ev, d) {
+    var avisos = [];
+    var trats = state.tratores.filter(function (t) { return t.fazenda_id === ev.fazenda_id; });
+    var ops = (state.operadores || []).filter(function (o) { return o.fazenda_id === ev.fazenda_id; });
+
+    if (d.tipo_ficha === 'quinzenal' || d.tipo_ficha === 'diaria') {
+      setRadio('tf', d.tipo_ficha);
+      document.getElementById('conf-horbox').classList.toggle('hide', d.tipo_ficha !== 'quinzenal');
+    }
+    var tnum = d.trator && d.trator.numero;
+    var trator = acharPorNumero(trats, tnum) || acharPorNumero(state.tratores, tnum);
+    if (trator) {
+      var selT = document.getElementById('conf-trator'); selT.value = trator.id;
+      var evc = document.createEvent('HTMLEvents'); evc.initEvent('change', true, false); selT.dispatchEvent(evc);
+      if (d.trator && d.trator.confianca === 'duvida') avisos.push('confira o <b>trator</b> (leitura em dúvida)');
+    } else if (tnum) {
+      avisos.push('não achei o trator "<b>' + escapeHtml(tnum) + '</b>" no cadastro — escolha na lista');
+    }
+    var onome = d.operador && d.operador.nome;
+    var op = acharOperador(ops, onome);
+    if (op) {
+      document.getElementById('conf-operador').value = op.id;
+      if (d.operador && d.operador.confianca === 'duvida') avisos.push('confira o <b>operador</b>');
+    } else if (onome) {
+      avisos.push('operador "<b>' + escapeHtml(onome) + '</b>" não está no cadastro — escolha ou crie');
+    }
+    if (d.semana_inicio && /^\d{4}-\d{2}-\d{2}$/.test(d.semana_inicio)) {
+      document.getElementById('conf-semana').value = d.semana_inicio;
+      if (d.semana_confianca === 'duvida') avisos.push('confira a <b>semana</b>');
+    } else {
+      avisos.push('não consegui ler a <b>semana</b> — preencha a segunda-feira');
+    }
+    if (d.turno === 'unico' || d.turno === 'manha' || d.turno === 'noite') {
+      document.getElementById('conf-turno').value = d.turno;
+    }
+    if (d.horimetro != null && document.getElementById('conf-hor1')) document.getElementById('conf-hor1').value = d.horimetro;
+    if (d.horimetro_2 != null && document.getElementById('conf-hor2')) document.getElementById('conf-hor2').value = d.horimetro_2;
+
+    var imps = (d.implementos || []).filter(function (x) { return x && x.numero; });
+    if (imps.length >= 2) { document.getElementById('impl-2').classList.remove('hide'); var ba = document.getElementById('btn-add-impl'); if (ba) ba.classList.add('hide'); }
+    imps.slice(0, 2).forEach(function (imp, idx) {
+      var n = idx + 1;
+      var achado = acharPorNumero(state.implementos.filter(function (o) { return o.fazenda_id === ev.fazenda_id; }), imp.numero) ||
+                   acharPorNumero(state.implementos, imp.numero);
+      var sel = document.getElementById('conf-impl-sel-' + n);
+      if (sel && achado) { sel.value = achado.id; }
+      else if (imp.numero) { avisos.push('implemento "<b>' + escapeHtml(imp.numero) + '</b>" não está no cadastro — escolha na lista'); }
+    });
+
+    document.getElementById('conf-probs').innerHTML = '';
+    confProxN = 0;
+    var itensIA = (d.itens || []).filter(function (it) {
+      if (!it) return false;
+      var m = it.marca;
+      return m === 'X' || m === 'N' || m === 'duvida' || m === 'ok_vermelho' || m === 'branco' || (it.obs && String(it.obs).trim());
+    });
+    var naoCasados = [];
+    itensIA.forEach(function (it) {
+      var item = acharItem(it.codigo);
+      if (!item) {
+        if (it.obs) naoCasados.push((it.codigo ? (it.codigo + ': ') : '') + it.obs);
+        else if (it.descricao) naoCasados.push(it.descricao + ' (' + (it.marca || '?') + ')');
+        return;
+      }
+      adicionarProblema();
+      var rows = document.querySelectorAll('#conf-probs .prob-row');
+      var row = rows[rows.length - 1];
+      var n = row.getAttribute('data-n');
+      var selItem = row.querySelector('.prob-item');
+      selItem.value = item.id;
+      var evc = document.createEvent('HTMLEvents'); evc.initEvent('change', true, false); selItem.dispatchEvent(evc);
+      var tipo = (it.confianca === 'duvida' || it.marca === 'duvida' || it.marca === 'ok_vermelho') ? 'duvida' : 'defeito';
+      setRadio('pt' + n, tipo);
+      var dias = it.dias || [];
+      Array.prototype.forEach.call(row.querySelectorAll('.prob-dias input'), function (c) {
+        if (dias.indexOf(c.value) >= 0) c.checked = true;
+      });
+      var obs = it.obs ? String(it.obs).trim() : '';
+      if (!obs && it.marca === 'ok_vermelho') obs = 'marcado "OK" em caneta vermelha';
+      row.querySelector('.prob-obs').value = obs;
+    });
+    if (itensIA.length === 0) adicionarProblema();
+
+    var extras = naoCasados.slice();
+    if (d.observacoes_gerais && String(d.observacoes_gerais).trim()) extras.unshift(String(d.observacoes_gerais).trim());
+    if (extras.length) avisos.push('observações sem item certo (lance como "Geral"): ' + escapeHtml(extras.join(' · ')));
+    if (d.aviso && String(d.aviso).trim()) avisos.push(escapeHtml(String(d.aviso).trim()));
+
+    var cab = '✨ Pré-preenchido pela IA. <b>Confira tudo</b> antes de lançar.';
+    if (avisos.length) {
+      cab += '<ul class="conf-ia-list"><li>' + avisos.join('</li><li>') + '</li></ul>';
+      iaMsg(cab, 'warn');
+    } else {
+      iaMsg(cab, 'ok');
+    }
   }
 
   function selImplementoById(n, fazendaId) {
