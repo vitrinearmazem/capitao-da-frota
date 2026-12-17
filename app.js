@@ -196,7 +196,12 @@
   // por trator. Resiliente — se as tabelas ainda não existirem (012 não rodada),
   // segue sem quebrar o painel.
   function carregarManutencao() {
-    function ok(p, fb) { return p.then(function (r) { return (r && !r.error && r.data) ? r.data : fb; }).catch(function () { return fb; }); }
+    function ok(p, fb) {
+      return p.then(function (r) {
+        if (r && r.error) { console.error('Manutenção: erro na consulta', r.error); return fb; }
+        return (r && r.data) ? r.data : fb;
+      }).catch(function (e) { console.error('Manutenção: falha na consulta', e); return fb; });
+    }
     return Promise.all([
       ok(sb.from('manutencao_intervalos').select('tipo,horas'), []),
       ok(sb.from('trocas_oleo').select('id,trator_id,tipo,data,horimetro').order('data', { ascending: false }), []),
@@ -569,10 +574,16 @@
     el.view.innerHTML = html;
     var semanas = semanasRecentes(8);
     var desde4 = semanas[Math.max(0, semanas.length - 4)].iniISO;
-    function g(p, fb) { return p.then(function (r) { return (r && !r.error && r.data) ? r.data : fb; }).catch(function () { return fb; }); }
+    // devolve os dados ou a reserva; registra o erro no console (não engole em silêncio)
+    function g(p, fb) {
+      return p.then(function (r) {
+        if (r && r.error) { console.error('Diretoria: erro na consulta', r.error); return fb; }
+        return (r && r.data) ? r.data : fb;
+      }).catch(function (e) { console.error('Diretoria: falha na consulta', e); return fb; });
+    }
     Promise.all([
       g(sb.from('pendencias').select('fazenda_id,trator_id,item_id,gravidade_base,aberta_em,resolvida_em,prazo,status'), []),
-      g(sb.from('fichas').select('trator_id,fazenda_id,turno,operador_id,semana_inicio,enviada_em'), []),
+      g(sb.from('fichas').select('trator_id,turno,operador_id,semana_inicio,enviada_em'), []),
       g(sb.from('marcacoes').select('fichas!inner(trator_id,turno,semana_inicio,operadores(nome))').gte('fichas.semana_inicio', desde4), []),
       g(sb.from('marcacoes').select('item_id,fichas!inner(trator_id,semana_inicio)'), [])
     ]).then(function (res) {
